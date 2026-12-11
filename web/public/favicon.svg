@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4766f0"/><stop offset="1" stop-color="#1f35a8"/></linearGradient></defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g transform="translate(0 10) scale(1)">
+  <g>
+    <path d="M118 300 L150 214 C158 192 176 180 200 180 L312 180 C336 180 354 192 362 214 L394 300 Z" fill="#ffffff"/>
+    <path d="M168 290 L190 226 C194 214 202 208 214 208 L298 208 C310 208 318 214 322 226 L344 290 Z" fill="#cdd7ff"/>
+    <rect x="92" y="286" width="328" height="88" rx="34" fill="#ffffff"/>
+    <circle cx="164" cy="374" r="40" fill="#12162b"/><circle cx="164" cy="374" r="17" fill="#e3e8ff"/>
+    <circle cx="348" cy="374" r="40" fill="#12162b"/><circle cx="348" cy="374" r="17" fill="#e3e8ff"/>
+    <rect x="112" y="312" width="44" height="20" rx="10" fill="#f2a516"/>
+    <rect x="356" y="312" width="44" height="20" rx="10" fill="#f2a516"/>
+  </g>
+  <g transform="translate(330 70) rotate(14)">
+    <path d="M0 22 C0 10 10 0 22 0 L104 0 C116 0 126 10 126 22 L126 92 C126 104 116 114 104 114 L22 114 C10 114 0 104 0 92 Z" fill="#1f9d6f"/>
+    <path d="M63 28 L63 76 M42 58 L63 80 L84 58" stroke="#ffffff" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  </g></g>
+</svg>

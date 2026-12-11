@@ -1,0 +1,147 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  /* Light values; html.dark below swaps in the dark ones. Named by role, not by lightness. */
+  --color-page: #f3f4f9;
+  --color-surface: #ffffff;
+  --color-surface-2: #eceef6;
+  --color-border: #d9dcea;
+  --color-text: #161b33;
+  --color-text-muted: #545b78;
+  --color-accent: #2f4fd8; /* fills: buttons, active tabs */
+  --color-on-accent: #ffffff;
+  --color-accent-text: #2a45bd;
+  --color-accent-tint: #e3e8ff;
+  --color-good: #1f9d6f;
+  --color-good-text: #0f7552;
+  --color-good-tint: #daf4e9;
+  --color-bad: #d6394a;
+  --color-bad-text: #b3283a;
+  --color-bad-tint: #fde3e6;
+  --color-warn: #f2a516;
+  --color-warn-text: #8a5300;
+  --color-warn-tint: #fff0d1;
+  --color-star: #f5b301;
+  /* Dark text on bright fills (amber badges), the same in both themes. */
+  --color-ink: #12162b;
+  --color-chart-1: #2f4fd8;
+  --color-chart-2: #f2a516;
+  --color-chart-grid: #e3e6f0;
+
+  --animate-pop: pop 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+  --animate-drive: drive 4.5s linear both;
+
+  @keyframes pop {
+    0% {
+      transform: scale(0.5);
+      opacity: 0;
+    }
+    100% {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+  @keyframes drive {
+    0% {
+      transform: translateX(-30vw);
+    }
+    100% {
+      transform: translateX(130vw);
+    }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    background: var(--color-page);
+    --shadow-color: rgb(30 40 100 / 0.13);
+    -webkit-tap-highlight-color: transparent;
+  }
+  html.dark {
+    color-scheme: dark;
+    --shadow-color: rgb(0 0 0 / 0.55);
+    --color-page: #0f1222;
+    --color-surface: #181c31;
+    --color-surface-2: #232842;
+    --color-border: #323959;
+    --color-text: #e8eaf6;
+    --color-text-muted: #a4aac8;
+    --color-accent: #7b90ff;
+    --color-on-accent: #0b0f24;
+    --color-accent-text: #9badff;
+    --color-accent-tint: #262e5c;
+    --color-good: #45c993;
+    --color-good-text: #5fdcaa;
+    --color-good-tint: #153a2e;
+    --color-bad: #ff6b7c;
+    --color-bad-text: #ff8d9a;
+    --color-bad-tint: #3f1a24;
+    --color-warn: #ffbd45;
+    --color-warn-text: #ffcb6b;
+    --color-warn-tint: #3b2c0f;
+    --color-star: #ffc83d;
+    --color-chart-1: #8b9dff;
+    --color-chart-2: #ffbd45;
+    --color-chart-grid: #2a3050;
+  }
+  body {
+    @apply bg-page font-sans text-text antialiased;
+    font-feature-settings: 'tnum' 1, 'cv11' 1;
+    transition: background-color 0.2s;
+  }
+  button,
+  [role='button'] {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+  input,
+  select,
+  textarea {
+    font-size: 16px; /* no zoom on focus in iOS Safari */
+  }
+}
+
+@utility card {
+  @apply rounded-2xl bg-surface ring-1 ring-border/70 transition-[background-color];
+  box-shadow:
+    0 1px 2px var(--shadow-color),
+    0 6px 18px -10px var(--shadow-color);
+}
+@utility chip {
+  @apply inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface-2 px-3 py-1.5 text-sm font-medium text-text ring-1 ring-border transition-colors;
+}
+@utility chip-on {
+  @apply bg-accent text-on-accent ring-accent;
+}
+@utility btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[15px] font-semibold transition active:scale-[0.97] disabled:opacity-50;
+}
+@utility btn-primary {
+  @apply btn bg-accent text-on-accent;
+}
+@utility btn-soft {
+  @apply btn bg-surface-2 text-text ring-1 ring-border;
+}
+@utility btn-ghost {
+  @apply btn text-accent-text;
+}
+@utility field {
+  @apply w-full rounded-xl bg-surface-2 px-3 py-2.5 text-text ring-1 ring-border outline-none transition placeholder:text-text-muted focus:ring-2 focus:ring-accent;
+}
+@utility label {
+  @apply mb-1.5 block text-xs font-semibold tracking-wide text-text-muted uppercase;
+}
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}

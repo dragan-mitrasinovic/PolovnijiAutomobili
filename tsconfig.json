@@ -1,0 +1,10 @@
+{
+  "//": "Editor-only umbrella config. CI-style checks use tsconfig.web.json and tsconfig.server.json (npm run typecheck).",
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["node", "vite/client"]
+  },
+  "include": ["web/src", "shared", "server", "vite.config.ts", "vitest.config.ts"]
+}

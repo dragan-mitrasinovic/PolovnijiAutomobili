@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "//": "Unit tests of the web client's pure modules run in Node, so they are checked here.",
+  "include": ["server", "shared", "web/src/**/*.test.ts", "vite.config.ts", "vitest.config.ts"]
+}
