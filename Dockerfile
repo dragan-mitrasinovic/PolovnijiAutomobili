@@ -11,7 +11,7 @@ COPY . .
 RUN npm run typecheck && npm test && npm run build
 
 # The server bundle is dependency-free (SQLite is the built-in node:sqlite), so no node_modules here.
-FROM node:26.13.1-slim
+FROM node:26.14.0-slim
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 DB_PATH=/data/polovnijiautomobili.db BACKUP_DIR=/data/backups STATIC_DIR=/app/web
 WORKDIR /app
 RUN mkdir -p /data && chown node:node /data
