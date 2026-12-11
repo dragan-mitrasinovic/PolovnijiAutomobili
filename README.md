@@ -85,15 +85,15 @@ of it. It's a private, invite-only app I built for myself and a few friends; thi
 ## Architecture
 
 ```mermaid
-flowchart LR
-  PA[(polovniautomobili.com)] -->|"throttled HTTPS<br>1 request / 4 s"| C[Collector]
-  C --> I[Ingest<br>normalize, reposts, events]
+flowchart TB
+  PA[(polovniautomobili.com)] -->|"throttled HTTPS · 1 request / 4 s · daily cap"| C[Collector<br>probe · sitemap · watched · sweep · details]
+  C --> I[Ingest<br>normalize · detect reposts · record events]
   I --> DB[(SQLite + FTS5)]
-  I --> AL[Alerts]
+  I --> AL[Alerts<br>exactly once]
   AL --> OB[Email outbox] --> RS[Resend]
   AL --> HUB[SSE hub]
-  API[Hono API] <--> DB
-  WEB[React web app] <-->|JSON| API
+  DB <--> API[Hono API]
+  API <-->|JSON| WEB[React web app]
   HUB -->|live updates| WEB
 ```
 
@@ -101,7 +101,7 @@ flowchart LR
 server/
   index.ts          wiring: store, collector, alerts, mailer, app; graceful shutdown
   app.ts            Hono API, live stream, static web app
-  collector/        upstream client, throttle, jobs (probe, sitemap, watched, sweep, details), normalize, ingest
+  collector/        upstream client, throttle, jobs (probe, sitemap, sweep…), normalize, ingest
   search.ts         filters → SQL (search and alert matching share it)
   alerts.ts         who hears about what, exactly once
   market.ts         market overview and a listing's market position
@@ -109,7 +109,7 @@ server/
   auth.ts           Google ID tokens, accounts, invites, sessions
   telemetry.ts      upstream requests per hour, the collector's event timeline
   db.ts             node:sqlite store, numbered migrations
-shared/             filters, Belgrade time, geo, statistics, formatting, wire types (used by server and UI)
+shared/             filters, time, geo, statistics, wire types (used by server and UI)
 web/src/
   screens/          search, listing, feed, market, favorites, compare, alerts, profile, admin
   components/       charts, gallery, filter sheet, listing card, UI kit
