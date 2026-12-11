@@ -15,3 +15,4 @@ Dockerfile
 .env.*
 **/*.log
 **/.DS_Store
+docs
