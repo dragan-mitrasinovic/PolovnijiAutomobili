@@ -255,8 +255,8 @@ never behind a proxy).
 
 ## Container
 
-One image from the [`Dockerfile`](../Dockerfile): the build stage (`node:26.13.1`) runs `npm ci`, typecheck, tests and
-the build, so a failing check fails the image; the runtime stage (`node:26.13.1-slim`, user `node`) holds only the
+One image from the [`Dockerfile`](../Dockerfile): the build stage (`node:26.14.0`) runs `npm ci`, typecheck, tests and
+the build, so a failing check fails the image; the runtime stage (`node:26.14.0-slim`, user `node`) holds only the
 server bundle and the web build, no `node_modules`. It listens on 3000, keeps everything in `/data`, has a
 `HEALTHCHECK` on `/api/health`, and shuts down cleanly on SIGTERM (collector stopped, streams closed, database closed).
 

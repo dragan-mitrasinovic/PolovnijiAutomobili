@@ -3,7 +3,7 @@
 
 # Full image, so native devDependencies install without extra packages. A failing check fails the deploy.
 # No install scripts, as in .npmrc (not copied: its release-age limit must not block urgent security updates).
-FROM node:26.13.1 AS build
+FROM node:26.14.0 AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
