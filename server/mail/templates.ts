@@ -96,7 +96,6 @@ function subjectOf(items: MailItem[]): string {
   return `🚗 ${parts.join(' · ')}`;
 }
 
-/** One combined email with everything a person hasn't been emailed yet. */
 export function alertMail(
   name: string,
   items: MailItem[],
@@ -155,7 +154,6 @@ ${blocks.join('\n')}
   return { subject: subjectOf(items), html, text: lines.join('\n') };
 }
 
-/** An invitation to the app, sent to the invited address right when the admin creates it. */
 export function inviteMail(opts: { inviter: string; email: string; url: string; expiresAt: number; publicUrl: string }): Mail {
   const { inviter, email, url, expiresAt, publicUrl } = opts;
   const e = localParts(expiresAt);
@@ -205,7 +203,6 @@ ${perks
   return { subject, html, text };
 }
 
-/** Plain admin notice (collector blocked or back). */
 export function adminMail(subject: string, body: string, publicUrl: string): Mail {
   const text = `${body}\n\n${publicUrl}/admin`;
   const html = `<!doctype html><html><body style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1b2140">
@@ -213,7 +210,6 @@ export function adminMail(subject: string, body: string, publicUrl: string): Mai
   return { subject, html, text };
 }
 
-/** A comment or idea someone sent from their profile, to the admins. */
 export function feedbackMail(opts: { name: string; email: string; text: string; version: string; at: number }): Mail {
   const { name, email, text, version, at } = opts;
   const t = localParts(at);

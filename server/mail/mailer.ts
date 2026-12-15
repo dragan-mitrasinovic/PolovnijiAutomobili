@@ -4,26 +4,21 @@ import type { InviteMailStatus, NotificationKind } from '../../shared/types';
 import type { Store } from '../db';
 import { type Mail, type MailItem, adminMail, alertMail, feedbackMail, inviteMail } from './templates';
 
-/** At most one alert email per person per this long; everything in between goes into the next one. */
 export const MIN_GAP = 15 * MINUTE;
-/** Alerts older than this by the time an email could go out are only shown in the app. */
+// Older alerts stay in the app but don't go out by email.
 export const MAX_AGE = DAY;
 const MAX_ITEMS = 40;
 
 export interface SendResult {
   ok: boolean;
   status: number | null;
-  /** Resend's error name, e.g. daily_quota_exceeded. */
   name?: string;
   message?: string;
 }
 
-export interface OutgoingEmail {
+export interface OutgoingEmail extends Mail {
   from: string;
   to: string;
-  subject: string;
-  html: string;
-  text: string;
   idempotencyKey: string;
   headers?: Record<string, string>;
   replyTo?: string;
@@ -31,7 +26,6 @@ export interface OutgoingEmail {
 
 export type SendFn = (apiKey: string, email: OutgoingEmail) => Promise<SendResult>;
 
-/** Resend's HTTP API (https://resend.com/docs/api-reference/emails/send-email). */
 export const resendSend: SendFn = async (apiKey, e) => {
   try {
     const res = await fetch('https://api.resend.com/emails', {
@@ -57,16 +51,24 @@ export interface MailerConfig {
   publicUrl: string;
 }
 
-interface PendingRow {
+interface QueuedEmail extends Mail {
   id: number;
-  user_id: number;
+  user_id: number | null;
+  kind: string;
+  to_addr: string;
+  reply_to: string | null;
+  idem_key: string;
+  attempts: number;
+  created_at: number;
+}
+
+interface PendingAlert {
+  id: number;
   kind: NotificationKind;
   listing_id: number | null;
-  search_id: number | null;
   old_value: number | null;
   new_value: number | null;
   note: string | null;
-  created_at: number;
   from_name: string | null;
   search_name: string | null;
   l_title: string | null;
@@ -91,24 +93,45 @@ interface UserRow {
   last_email_at: number | null;
 }
 
-/** Signs links that pause someone's alerts without signing in (the List-Unsubscribe header and the email footer). */
+function toMailItem(alert: PendingAlert): MailItem {
+  let listing: MailItem['listing'] = null;
+  if (alert.listing_id !== null && alert.l_title !== null) {
+    listing = {
+      id: alert.listing_id,
+      title: alert.l_title,
+      price: alert.kind === 'fav_removed' ? alert.old_value : alert.l_price,
+      currency: alert.l_currency ?? '€',
+      year: alert.l_year,
+      mileage: alert.l_mileage,
+      fuel: alert.l_fuel,
+      powerHp: alert.l_power_hp,
+      city: alert.l_city,
+      image: alert.l_image,
+      vehicleSince: alert.l_since,
+    };
+  }
+  return {
+    kind: alert.kind,
+    listing,
+    searchName: alert.search_name,
+    oldValue: alert.old_value,
+    newValue: alert.new_value,
+    fromName: alert.from_name,
+    note: alert.note,
+  };
+}
+
 export function unsubscribeToken(secret: string, userId: number): string {
   return createHmac('sha256', secret).update(`unsubscribe:${userId}`).digest('base64url').slice(0, 32);
 }
 
 const inviteKey = (id: number) => `invite:${id}`;
 
-/** Next midnight UTC (Resend's daily quota resets then). */
 function nextUtcMidnight(now: number): number {
   const d = new Date(now);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
 }
 
-/**
- * The email outbox. Alerts become at most one combined email per person every 15 minutes (held during their quiet
- * hours); each email is stored before it's sent and goes out with a stored idempotency key, retried with backoff, so
- * an outage or the daily quota delays emails but never loses or duplicates them.
- */
 export class Mailer {
   private timer: ReturnType<typeof setInterval> | null = null;
   private kickTimer: ReturnType<typeof setTimeout> | null = null;
@@ -157,7 +180,7 @@ export class Mailer {
     if (this.kickTimer) clearTimeout(this.kickTimer);
   }
 
-  /** Something new to send: run soon (a few seconds, so a burst of alerts lands in one email). */
+  // Batch a burst of alerts into one email.
   kick(): void {
     if (this.kickTimer) return;
     this.kickTimer = setTimeout(() => {
@@ -180,7 +203,6 @@ export class Mailer {
     }
   }
 
-  /** Queues an email to someone (admin notices). */
   enqueue(kind: string, userId: number | null, to: string, mail: Mail, key: string, replyTo: string | null = null): void {
     const now = this.clock();
     this.store.run(
@@ -200,25 +222,25 @@ export class Mailer {
     this.kick();
   }
 
+  private admins() {
+    return this.store.all<{ id: number; email: string }>("SELECT id, email FROM users WHERE role = 'admin' AND removed_at IS NULL");
+  }
+
   notifyAdmins(subject: string, body: string, key: string): void {
-    for (const admin of this.store.all<{ id: number; email: string }>("SELECT id, email FROM users WHERE role = 'admin' AND removed_at IS NULL")) {
+    for (const admin of this.admins()) {
       this.enqueue('admin', admin.id, admin.email, adminMail(subject, body, this.config.publicUrl), `${key}:${admin.id}`);
     }
   }
 
-  /** Emails a comment or idea from someone in the app to the admins; replying to it goes to that person. */
   sendFeedback(from: { id: number; name: string; email: string }, text: string, version: string): void {
     const now = this.clock();
     const mail = feedbackMail({ name: from.name, email: from.email, text, version, at: now });
-    for (const admin of this.store.all<{ id: number; email: string }>("SELECT id, email FROM users WHERE role = 'admin' AND removed_at IS NULL")) {
+    for (const admin of this.admins()) {
       this.enqueue('feedback', admin.id, admin.email, mail, `feedback:${from.id}:${now}:${admin.id}`, from.email);
     }
   }
 
-  /**
-   * Emails an invitation to the invited address. It goes out within seconds (not bound to the alert email gap or quiet
-   * hours, which belong to people who already use the app). Returns false when email isn't configured.
-   */
+  // Invitations bypass alert batching and quiet hours.
   sendInvite(inv: { id: number; email: string; url: string; expiresAt: number }, inviter: string): boolean {
     if (!this.configured) return false;
     const mail = inviteMail({ inviter, email: inv.email, url: inv.url, expiresAt: inv.expiresAt, publicUrl: this.config.publicUrl });
@@ -226,7 +248,6 @@ export class Mailer {
     return true;
   }
 
-  /** A revoked invite's email that hasn't gone out yet never will. */
   cancelInvite(id: number): void {
     this.store.run("UPDATE emails SET status = 'cancelled' WHERE idem_key = ? AND status = 'pending'", inviteKey(id));
   }
@@ -236,10 +257,8 @@ export class Mailer {
     return status === 'pending' || status === 'sent' || status === 'failed' ? status : null;
   }
 
-  /** Turns waiting alerts into emails (one per person), respecting the 15-minute gap, quiet hours and pauses. */
   compose(): void {
     const now = this.clock();
-    // Too old to be news by now: shown in the app only.
     this.store.run('UPDATE notifications SET email_skip = 1 WHERE email_id IS NULL AND email_skip = 0 AND created_at < ?', now - MAX_AGE);
     if (!this.configured || this.pausedUntil !== null) return;
     const users = this.store.all<UserRow>(
@@ -247,15 +266,15 @@ export class Mailer {
        FROM notifications n JOIN users u ON u.id = n.user_id
        WHERE n.email_id IS NULL AND n.email_skip = 0`,
     );
-    for (const u of users) {
-      if (u.alerts_paused) {
-        this.store.run('UPDATE notifications SET email_skip = 1 WHERE user_id = ? AND email_id IS NULL AND email_skip = 0', u.id);
+    for (const user of users) {
+      if (user.alerts_paused) {
+        this.store.run('UPDATE notifications SET email_skip = 1 WHERE user_id = ? AND email_id IS NULL AND email_skip = 0', user.id);
         continue;
       }
-      if (inQuietHours(now, u.quiet_start, u.quiet_end)) continue;
-      if (u.last_email_at !== null && now - u.last_email_at < MIN_GAP) continue;
-      const rows = this.store.all<PendingRow>(
-        `SELECT n.id, n.user_id, n.kind, n.listing_id, n.search_id, n.old_value, n.new_value, n.note, n.created_at,
+      if (inQuietHours(now, user.quiet_start, user.quiet_end)) continue;
+      if (user.last_email_at !== null && now - user.last_email_at < MIN_GAP) continue;
+      const rows = this.store.all<PendingAlert>(
+        `SELECT n.id, n.kind, n.listing_id, n.old_value, n.new_value, n.note,
            fu.name AS from_name, s.name AS search_name,
            l.title AS l_title, l.price AS l_price, l.currency AS l_currency, l.year AS l_year, l.mileage AS l_mileage,
            l.fuel AS l_fuel, l.power_hp AS l_power_hp, l.city AS l_city, l.image AS l_image,
@@ -266,45 +285,26 @@ export class Mailer {
          LEFT JOIN listings l ON l.id = n.listing_id
          WHERE n.user_id = ? AND n.email_id IS NULL AND n.email_skip = 0
          ORDER BY n.id LIMIT ?`,
-        u.id,
+        user.id,
         MAX_ITEMS,
       );
       if (!rows.length) continue;
-      const items: MailItem[] = rows.map((r) => ({
-        kind: r.kind,
-        listing:
-          r.listing_id !== null && r.l_title !== null
-            ? {
-                id: r.listing_id,
-                title: r.l_title,
-                price: r.kind === 'fav_removed' ? r.old_value : r.l_price,
-                currency: r.l_currency ?? '€',
-                year: r.l_year,
-                mileage: r.l_mileage,
-                fuel: r.l_fuel,
-                powerHp: r.l_power_hp,
-                city: r.l_city,
-                image: r.l_image,
-                vehicleSince: r.l_since,
-              }
-            : null,
-        searchName: r.search_name,
-        oldValue: r.old_value,
-        newValue: r.new_value,
-        fromName: r.from_name,
-        note: r.note,
-      }));
-      const mail = alertMail(u.name, items, { publicUrl: this.config.publicUrl, unsubscribeUrl: this.unsubscribeUrl(u.id), now });
+      const mail = alertMail(user.name, rows.map(toMailItem), {
+        publicUrl: this.config.publicUrl,
+        unsubscribeUrl: this.unsubscribeUrl(user.id),
+        now,
+      });
+      // Retries must reuse the same email and idempotency key, even after a restart.
       this.store.transaction(() => {
         const { id } = this.store.run(
           `INSERT INTO emails (user_id, kind, to_addr, subject, html, text, idem_key, next_attempt_at, created_at)
            VALUES (?, 'alerts', ?, ?, ?, ?, ?, ?, ?)`,
-          u.id,
-          u.email,
+          user.id,
+          user.email,
           mail.subject,
           mail.html,
           mail.text,
-          `alerts:${u.id}:${rows[0]!.id}:${rows.at(-1)!.id}`,
+          `alerts:${user.id}:${rows[0]!.id}:${rows.at(-1)!.id}`,
           now,
           now,
         );
@@ -313,61 +313,60 @@ export class Mailer {
           id,
           ...rows.map((r) => r.id),
         );
-        this.store.run('UPDATE users SET last_email_at = ? WHERE id = ?', now, u.id);
+        this.store.run('UPDATE users SET last_email_at = ? WHERE id = ?', now, user.id);
       });
     }
   }
 
-  /** Sends what's due, oldest first. */
   async sendDue(): Promise<void> {
-    if (!this.configured || this.pausedUntil !== null) return;
-    const due = this.store.all<{ id: number; user_id: number | null; to_addr: string; subject: string; html: string; text: string; idem_key: string; attempts: number; created_at: number; kind: string; reply_to: string | null }>(
+    const { apiKey, from } = this.config;
+    if (apiKey === null || this.pausedUntil !== null) return;
+    const due = this.store.all<QueuedEmail>(
       "SELECT * FROM emails WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY id LIMIT 20",
       this.clock(),
     );
-    for (const e of due) {
+    for (const email of due) {
       const headers: Record<string, string> = {};
-      if (e.kind === 'alerts' && e.user_id !== null) {
-        headers['List-Unsubscribe'] = `<${this.unsubscribeUrl(e.user_id)}>`;
+      if (email.kind === 'alerts' && email.user_id !== null) {
+        headers['List-Unsubscribe'] = `<${this.unsubscribeUrl(email.user_id)}>`;
         headers['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
       }
-      const r = await this.send(this.config.apiKey!, {
-        from: this.config.from,
-        to: e.to_addr,
-        subject: e.subject,
-        html: e.html,
-        text: e.text,
-        idempotencyKey: e.idem_key,
+      const result = await this.send(apiKey, {
+        from,
+        to: email.to_addr,
+        subject: email.subject,
+        html: email.html,
+        text: email.text,
+        idempotencyKey: email.idem_key,
         headers,
-        ...(e.reply_to ? { replyTo: e.reply_to } : {}),
+        ...(email.reply_to ? { replyTo: email.reply_to } : {}),
       });
       const now = this.clock();
-      if (r.ok) {
-        this.store.run("UPDATE emails SET status = 'sent', sent_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?", now, e.id);
+      if (result.ok) {
+        this.store.run("UPDATE emails SET status = 'sent', sent_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?", now, email.id);
         continue;
       }
-      const error = `${r.status ?? 'network'} ${r.name ?? ''} ${r.message ?? ''}`.trim();
+      const { status, name, message } = result;
+      const error = `${status ?? 'network'} ${name ?? ''} ${message ?? ''}`.trim();
       this.store.kvSet('mail.lastError', error);
       this.log('email failed:', error);
-      if (r.status === 429 && (r.name === 'daily_quota_exceeded' || r.name === 'monthly_quota_exceeded')) {
+      if (status === 429 && (name === 'daily_quota_exceeded' || name === 'monthly_quota_exceeded')) {
         const d = new Date(now);
-        const until = r.name === 'daily_quota_exceeded' ? nextUtcMidnight(now) : Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+        const until = name === 'daily_quota_exceeded' ? nextUtcMidnight(now) : Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
         this.store.kvSet('mail.pausedUntil', until);
-        // Waiting alerts are combined into the first email after the reset.
         return;
       }
-      const permanent = r.status !== null && r.status >= 400 && r.status < 500 && r.status !== 429;
-      const attempts = e.attempts + 1;
-      if (permanent || now - e.created_at > DAY) {
-        this.store.run("UPDATE emails SET status = 'failed', attempts = ?, error = ? WHERE id = ?", attempts, error, e.id);
+      const permanent = status !== null && status >= 400 && status < 500 && status !== 429;
+      const attempts = email.attempts + 1;
+      if (permanent || now - email.created_at > DAY) {
+        this.store.run("UPDATE emails SET status = 'failed', attempts = ?, error = ? WHERE id = ?", attempts, error, email.id);
       } else {
-        const wait = r.status === 429 ? MINUTE : Math.min(6 * HOUR, MINUTE * 2 ** (attempts - 1));
-        this.store.run('UPDATE emails SET attempts = ?, error = ?, next_attempt_at = ? WHERE id = ?', attempts, error, now + wait, e.id);
+        const wait = status === 429 ? MINUTE : Math.min(6 * HOUR, MINUTE * 2 ** (attempts - 1));
+        this.store.run('UPDATE emails SET attempts = ?, error = ?, next_attempt_at = ? WHERE id = ?', attempts, error, now + wait, email.id);
       }
     }
   }
 
-  /** Deletes old email bodies (30 days) to keep the database small. */
   prune(): void {
     this.store.run("DELETE FROM emails WHERE status <> 'pending' AND created_at < ? AND id NOT IN (SELECT email_id FROM notifications WHERE email_id IS NOT NULL)", this.clock() - 30 * DAY);
     this.store.run("UPDATE emails SET html = '', text = '' WHERE status <> 'pending' AND created_at < ?", this.clock() - 30 * DAY);
