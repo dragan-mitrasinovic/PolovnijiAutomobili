@@ -88,7 +88,6 @@ async function call(ctx: Ctx, method: string, path: string, body?: unknown, o: {
   return { status: res.status, json, text, headers: res.headers };
 }
 
-/** Signs in through Google (the first one with the setup token becomes admin); returns the session cookie. */
 async function signIn(ctx: Ctx, sub: string, email: string, extra: { setup?: string; invite?: string } = {}) {
   const r = await call(ctx, 'POST', '/api/auth/google', { credential: googleToken(sub, email), ...extra });
   const cookie = (r.headers.get('set-cookie') ?? '').split(';')[0]!;
@@ -144,7 +143,6 @@ describe('sign-in', () => {
     expect(bora.json).toMatchObject({ me: { role: 'member' }, created: true });
     expect((await call(ctx, 'GET', `/api/invite/${token}`)).status).toBe(404);
 
-    // Members can't reach admin routes; logging out ends the session.
     expect((await call(ctx, 'GET', '/api/admin/users', undefined, { cookie: bora.cookie })).status).toBe(403);
     await call(ctx, 'POST', '/api/auth/logout', {}, { cookie: bora.cookie });
     expect((await call(ctx, 'GET', '/api/me', undefined, { cookie: bora.cookie })).status).toBe(401);
@@ -254,16 +252,12 @@ describe('using the app', () => {
     const s = (await call(ctx, 'POST', '/api/searches', { filters: { cars: [{ brand: 'Opel' }] } }, { cookie: ana })).json as SavedSearchDTO;
     const news = () => ctx.store.all<{ listing_id: number }>("SELECT listing_id FROM notifications WHERE kind = 'new' ORDER BY id").map((n) => n.listing_id);
     ctx.now.t += 60_000;
-    // A rename or alerts toggle keeps the cutoff; new filters move it to the edit.
     const edited = await call(ctx, 'PATCH', `/api/searches/${s.id}`, { filters: { priceTo: 8000 }, sort: 'price_asc' }, { cookie: ana });
-    // The automatic name follows the new filters...
     expect(edited.json).toMatchObject({ name: 'do 8.000 €', sort: 'price_asc', matches: 1, filters: { priceTo: 8000, cars: [] } });
-    // Car 101 was already there before the edit: seeing it again isn't news.
     ctx.ingest.applyDetail(fromDetail(rawDetail({ id: 101, price: 7000 }))!, 'details');
     expect(news()).toEqual([]);
     ctx.ingest.applyDetail(fromDetail(rawDetail({ id: 103, price: 6500 }))!, 'probe');
     expect(news()).toEqual([103]);
-    // ...but a name the user picked stays.
     await call(ctx, 'PATCH', `/api/searches/${s.id}`, { name: 'Jeftini' }, { cookie: ana });
     const renamed = await call(ctx, 'PATCH', `/api/searches/${s.id}`, { filters: { priceTo: 6000 } }, { cookie: ana });
     expect(renamed.json).toMatchObject({ name: 'Jeftini', filters: { priceTo: 6000 } });
@@ -298,13 +292,11 @@ describe('using the app', () => {
     expect(await unseen()).toBe(2);
     expect((await get()).items.map((c) => c.id)).toEqual([103, 104, 102, 101]);
 
-    // Left out of the feed: its cars only stay when another search still has them.
     await call(ctx, 'PATCH', `/api/searches/${cheap}`, { inFeed: false }, { cookie: ana });
     await call(ctx, 'PATCH', `/api/searches/${any}`, { inFeed: false }, { cookie: ana });
     expect((await get()).items.map((c) => c.id)).toEqual([102]);
     const searches = (await call(ctx, 'GET', '/api/searches', undefined, { cookie: ana })).json as SavedSearchDTO[];
     expect(Object.fromEntries(searches.map((s) => [s.name, s.inFeed]))).toEqual({ Jeftini: false, Škode: true, 'Sve do 20k': false });
-    // Bora has no searches; the feed has no time limit, only cars still for sale.
     expect((await call(ctx, 'GET', '/api/feed', undefined, { cookie: bora })).json).toMatchObject({ items: [], searchCount: 0 });
     ctx.now.t += 60 * DAY;
     expect((await get()).items.map((c) => c.id)).toEqual([102]);
@@ -320,7 +312,6 @@ describe('using the app', () => {
     expect((await call(ctx, 'POST', '/api/searches', { filters: { fuels: ['Nafta'] } }, { cookie: ana })).status).toBe(400);
     const off = await call(ctx, 'PATCH', `/api/searches/${s.id}`, { alerts: false, name: 'Oktavije' }, { cookie: ana });
     expect(off.json).toMatchObject({ alerts: false, name: 'Oktavije' });
-    // Bora can't touch Ana's searches.
     expect((await call(ctx, 'PATCH', `/api/searches/${s.id}`, { alerts: true }, { cookie: bora })).status).toBe(404);
 
     await call(ctx, 'POST', `/api/searches/${s.id}/share`, { to: boraId, note: 'vidi' }, { cookie: ana });

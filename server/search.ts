@@ -1,32 +1,37 @@
 import type { SQLInputValue } from 'node:sqlite';
-import { type Filters, type Sort, phrases } from '../shared/filters';
+import { type Filters, type Sort, normalizeFilters, phrases } from '../shared/filters';
+import { cityCoords } from '../shared/geo';
 import { DAY } from '../shared/time';
 import type { FeedCard, ListingCard, SearchResultDTO } from '../shared/types';
 import type { Store } from './db';
 
 export interface SearchCtx {
   userId: number;
-  /** The user's home city (for distances); null when unknown. */
   home: { lat: number; lon: number } | null;
   now: number;
 }
 
 type CardContext = Pick<SearchCtx, 'userId' | 'home'>;
 
+export function searchContext(userId: number, homeCity: string, now: number): SearchCtx {
+  const city = cityCoords(homeCity);
+  return { userId, home: city ? { lat: city.lat, lon: city.lon } : null, now };
+}
+
+export function readSavedFilters(json: string): Filters {
+  return normalizeFilters(JSON.parse(json));
+}
+
 interface Where {
   sql: string;
   params: SQLInputValue[];
 }
 
-/** When a listing was published; unknown (null) for one only seen in search results until its details load. */
+// A sweep can discover an old listing, so its first sighting isn't a publication date.
 export const PUBLISHED = "COALESCE(l.published_at, CASE WHEN l.source <> 'sweep' THEN l.first_seen_at END)";
 
 const ftsQuery = (list: string[]) => list.map((p) => `"${p}"*`);
 
-/**
- * The SQL condition for a set of filters, on `listings l`. Always only the newest listing of each car (reposts
- * merged); unless `hidden` is true, nothing the user has hidden.
- */
 export function buildWhere(f: Filters, ctx: SearchCtx, opts: { distance?: boolean; hidden?: boolean } = {}): Where {
   const conds: string[] = ['l.superseded = 0'];
   const params: SQLInputValue[] = [];
@@ -90,7 +95,7 @@ export function buildWhere(f: Filters, ctx: SearchCtx, opts: { distance?: boolea
 }
 
 const ORDER: Record<Sort, string> = {
-  // PA's ids come from one counter, so the id is the publish order even before a listing's details (with its date) load.
+  // PA's sequential IDs also order listings whose details haven't loaded yet.
   newest: 'l.id DESC',
   price_asc: 'l.price IS NULL, l.price ASC, l.id DESC',
   price_desc: 'l.price IS NULL, l.price DESC, l.id DESC',
@@ -195,13 +200,11 @@ export function search(store: Store, f: Filters, sort: Sort, ctx: SearchCtx, off
   return { total, offset, items, unknownLocation };
 }
 
-/** Whether one listing matches a saved search (the same SQL as the search itself, so they never disagree). */
 export function matches(store: Store, f: Filters, ctx: SearchCtx, listingId: number): boolean {
   const where = buildWhere(f, ctx);
   return store.get(`SELECT 1 FROM listings l WHERE l.id = ? AND ${where.sql}`, listingId, ...where.params) !== undefined;
 }
 
-/** Active matches of a saved search (id, brand, year), for the hourly recheck. */
 export function matchingListings(store: Store, f: Filters, ctx: SearchCtx, limit = 5000): { id: number; brand: string; year: number | null }[] {
   const where = buildWhere({ ...f, status: 'active' }, ctx);
   return store.all(`SELECT l.id, l.brand, l.year FROM listings l WHERE ${where.sql} LIMIT ?`, ...where.params, limit);
@@ -246,17 +249,12 @@ export interface FeedSearch {
   filters: Filters;
 }
 
-/** Active cars matching any of the searches. */
 function feedWhere(searches: FeedSearch[], ctx: SearchCtx): Where | null {
   if (!searches.length) return null;
   const parts = searches.map((s) => buildWhere({ ...s.filters, status: 'active' }, ctx));
   return { sql: `((${parts.map((p) => p.sql).join(') OR (')}))`, params: parts.flatMap((p) => p.params) };
 }
 
-/**
- * The feed: every car for sale that matches any of the searches, each car once, newest published first, with the names
- * of the searches each one matches. No time limit: it goes back as far as there are matching cars.
- */
 export function feed(store: Store, searches: FeedSearch[], ctx: SearchCtx, offset: number, limit: number): { items: FeedCard[]; total: number } {
   const where = feedWhere(searches, ctx);
   if (!where) return { items: [], total: 0 };
@@ -268,24 +266,26 @@ export function feed(store: Store, searches: FeedSearch[], ctx: SearchCtx, offse
     limit,
     offset,
   );
-  const cards = rows.map(toCard);
   const total = store.get<{ n: number }>(`SELECT COUNT(*) AS n FROM listings l WHERE ${where.sql}`, ...where.params)!.n;
-  const matched = new Map<number, string[]>(cards.map((c) => [c.id, []]));
-  if (cards.length) {
-    const ids = cards.map((c) => c.id);
-    for (const s of searches) {
-      const w = buildWhere({ ...s.filters, status: 'active' }, ctx);
-      const rows = store.all<{ id: number }>(`SELECT l.id FROM listings l WHERE l.id IN (${ids.map(() => '?').join(', ')}) AND ${w.sql}`, ...ids, ...w.params);
-      for (const r of rows) matched.get(r.id)!.push(s.name);
-    }
+  if (!rows.length) return { items: [], total };
+
+  const ids = rows.map((row) => row.id);
+  const placeholders = ids.map(() => '?').join(', ');
+  const names = new Map<number, string[]>(ids.map((id) => [id, []]));
+  for (const search of searches) {
+    const filter = buildWhere({ ...search.filters, status: 'active' }, ctx);
+    const matches = store.all<{ id: number }>(
+      `SELECT l.id FROM listings l WHERE l.id IN (${placeholders}) AND ${filter.sql}`,
+      ...ids,
+      ...filter.params,
+    );
+    for (const { id } of matches) names.get(id)!.push(search.name);
   }
-  return { items: cards.map((c, i) => ({ ...c, firstSeenAt: rows[i]!.first_seen_at, searches: matched.get(c.id)! })), total };
+  const items = rows.map((row) => ({ ...toCard(row), firstSeenAt: row.first_seen_at, searches: names.get(row.id)! }));
+  return { items, total };
 }
 
-/**
- * Cars in the feed that turned up after `since` (all of it when null): the feed's unread count. "Turned up" is when
- * this app first saw the car, not PA's publish time: a car found a few minutes late (a draft, the sitemap) is still news.
- */
+// Sort by publication date, but count late discoveries as new when first seen.
 export function feedNewCount(store: Store, searches: FeedSearch[], ctx: SearchCtx, since: number | null): number {
   const where = feedWhere(searches, ctx);
   if (!where) return 0;

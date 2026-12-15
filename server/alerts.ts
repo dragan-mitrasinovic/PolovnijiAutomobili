@@ -1,16 +1,14 @@
-import { type Filters, normalizeFilters } from '../shared/filters';
-import { cityCoords } from '../shared/geo';
+import type { Filters } from '../shared/filters';
 import type { NotificationKind } from '../shared/types';
 import type { IngestListener, ListingRow } from './collector/ingest';
 import type { WatchedListing } from './collector/collector';
 import type { Store } from './db';
-import { type SearchCtx, matches, matchingListings } from './search';
+import { type SearchCtx, matches, matchingListings, readSavedFilters, searchContext } from './search';
 
 interface ActiveSearch {
   id: number;
   userId: number;
   filters: Filters;
-  /** New cars count from here: when the search was saved, or when its filters last changed. */
   alertsSince: number;
   ctx: SearchCtx;
 }
@@ -25,18 +23,11 @@ export interface NotifyFields {
 }
 
 export interface AlertSink {
-  /** A user has something new in their inbox. */
   inbox(userId: number): void;
-  /** New cars arrived (for the live "new cars" hint in open apps). */
   listingsAdded(count: number): void;
 }
 
-/**
- * Decides who hears about what. Every notification has a unique key, so the same news never reaches the same person
- * twice, no matter how often the collector sees it.
- */
 export class Alerts implements IngestListener {
-  /** Listings already counted as new for the live hint. */
   private readonly announced = new Set<number>();
 
   constructor(
@@ -45,12 +36,6 @@ export class Alerts implements IngestListener {
     private readonly sink: AlertSink,
   ) {}
 
-  private homeOf(city: string): SearchCtx['home'] {
-    const c = cityCoords(city);
-    return c ? { lat: c.lat, lon: c.lon } : null;
-  }
-
-  /** Saved searches with alerts on, of people still in the app. */
   activeSearches(): ActiveSearch[] {
     const now = this.clock();
     return this.store
@@ -61,9 +46,9 @@ export class Alerts implements IngestListener {
       .map((r) => ({
         id: r.id,
         userId: r.user_id,
-        filters: { ...normalizeFilters(JSON.parse(r.filters)), status: 'active' as const },
+        filters: { ...readSavedFilters(r.filters), status: 'active' as const },
         alertsSince: r.alerts_since,
-        ctx: { userId: r.user_id, home: this.homeOf(r.home_city), now },
+        ctx: searchContext(r.user_id, r.home_city, now),
       }));
   }
 
@@ -77,6 +62,7 @@ export class Alerts implements IngestListener {
   }
 
   notify(userId: number, key: string, kind: NotificationKind, f: NotifyFields = {}): boolean {
+    // The unique key deduplicates alerts across repeated observations and restarts.
     const { changes } = this.store.run(
       `INSERT OR IGNORE INTO notifications (user_id, key, kind, listing_id, search_id, from_user, old_value, new_value, note, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -142,14 +128,13 @@ export class Alerts implements IngestListener {
   }
 
   removed(l: ListingRow): void {
-    // An old listing of a car that's been posted again: the car itself is still for sale.
+    // A superseded listing's car is still for sale.
     if (l.superseded) return;
     for (const userId of this.favoritedBy(l.vehicle_id)) {
       this.notify(userId, `favremoved:${userId}:${l.id}`, 'fav_removed', { listingId: l.id, oldValue: l.price });
     }
   }
 
-  /** What the hourly recheck should look at: favorited cars, then matches of saved searches with alerts. */
   watched(): WatchedListing[] {
     const out = new Map<number, WatchedListing>();
     for (const r of this.store.all<WatchedListing>(
@@ -158,7 +143,9 @@ export class Alerts implements IngestListener {
     )) {
       out.set(r.id, r);
     }
-    for (const s of this.activeSearches()) for (const r of matchingListings(this.store, s.filters, s.ctx)) out.set(r.id, r);
+    for (const search of this.activeSearches()) {
+      for (const listing of matchingListings(this.store, search.filters, search.ctx)) out.set(listing.id, listing);
+    }
     return [...out.values()];
   }
 }

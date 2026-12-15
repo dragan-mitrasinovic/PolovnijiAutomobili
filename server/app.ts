@@ -13,13 +13,12 @@ import {
   type Filters,
   type Sort,
   filtersSchema,
-  normalizeFilters,
   similarFilters,
   suggestName,
   toSimilarFilters,
   toMarketFilters,
 } from '../shared/filters';
-import { CITY_NAMES, cityCoords } from '../shared/geo';
+import { CITY_NAMES } from '../shared/geo';
 import { cleanBlock, cleanLine } from '../shared/text';
 import { DAY } from '../shared/time';
 import type {
@@ -39,19 +38,18 @@ import type {
   UserAdminDTO,
 } from '../shared/types';
 import type { Alerts } from './alerts';
-import { Accounts, AuthError, type GoogleVerifier, type InviteRow, SESSION_COOKIE, SESSION_TTL, type UserRow, toMe } from './auth';
+import { type Accounts, AuthError, type GoogleVerifier, type InviteRow, SESSION_COOKIE, SESSION_TTL, type UserRow, toMe } from './auth';
 import { type Collector, JOB_NAMES } from './collector/collector';
 import type { ListingRow } from './collector/ingest';
 import type { Config } from './config';
 import type { Store } from './db';
 import type { Hub } from './hub';
 import { listingDetail } from './listing';
-import type { Mailer } from './mail/mailer';
-import { unsubscribeToken } from './mail/mailer';
+import { type Mailer, unsubscribeToken } from './mail/mailer';
 import { market, marketPosition, similarCar } from './market';
 import { addressGroup, clientAddress } from './net';
 import type { RateLimiter } from './ratelimit';
-import { type SearchCtx, buildWhere, cardIndex, cardsByIds, countMatches, feed, feedNewCount, search } from './search';
+import { buildWhere, cardIndex, cardsByIds, countMatches, feed, feedNewCount, readSavedFilters, search, searchContext } from './search';
 import { Telemetry } from './telemetry';
 import { VERSION } from './version';
 
@@ -65,11 +63,8 @@ export interface AppDeps {
   accounts: Accounts;
   alerts: Alerts;
   mailer: Mailer;
-  /** null until GOOGLE_CLIENT_ID is set. */
   google: GoogleVerifier | null;
-  /** null when the collector is off (tests, UI-only development). */
   collector: Collector | null;
-  /** Made from the store when not given (tests). */
   telemetry?: Telemetry;
   requestsToday?: () => number;
   secret: string;
@@ -77,7 +72,6 @@ export interface AppDeps {
   logError?: (err: unknown) => void;
 }
 
-/** Sent with every response, including the live stream. */
 export const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
@@ -99,9 +93,9 @@ function fail(c: Context, status: ContentfulStatusCode, error: string, message: 
 }
 
 const ID_RE = /^\d{1,12}$/;
-const idParam = (c: Context, name = 'id') => {
-  const v = c.req.param(name) ?? '';
-  return ID_RE.test(v) ? Number(v) : null;
+const idParam = (c: Context) => {
+  const id = c.req.param('id') ?? '';
+  return ID_RE.test(id) ? Number(id) : null;
 };
 
 const pageParams = (c: Context) => ({
@@ -143,6 +137,7 @@ const searchPatch = z.object({
 const shareBody = z.object({ to: z.number().int().positive(), note: z.string().max(400).transform(cleanLine).pipe(z.string().max(200)).optional() });
 const inviteBody = z.object({ email: z.string().trim().toLowerCase().pipe(z.email().max(200)) });
 const collectorBody = z.object({ paused: z.boolean().optional(), run: z.enum(JOB_NAMES).optional() });
+const toggleBody = z.object({ on: z.boolean() });
 
 interface SavedSearchRow {
   id: number;
@@ -202,12 +197,8 @@ export function createApp(deps: AppDeps) {
     return { ok: true, data: parsed.data };
   }
 
-  const ctxOf = (u: UserRow): SearchCtx => {
-    const home = cityCoords(u.home_city);
-    return { userId: u.id, home: home ? { lat: home.lat, lon: home.lon } : null, now: clock() };
-  };
+  const ctxOf = (user: UserRow) => searchContext(user.id, user.home_city, clock());
 
-  /** Filters from a `?f=` JSON query parameter; missing means none. */
   const queryFilters = (raw: string | undefined) => {
     try {
       return filtersSchema.safeParse(JSON.parse(raw ?? '{}'));
@@ -218,8 +209,6 @@ export function createApp(deps: AppDeps) {
 
   const setSession = (c: Context, token: string) =>
     setCookie(c, SESSION_COOKIE, token, { httpOnly: true, secure, sameSite: 'Lax', path: '/', maxAge: SESSION_TTL / 1000 });
-
-  // --- middleware ---------------------------------------------------------------------------------
 
   const compressor = compress();
   app.use('*', (c, next) => (c.req.path === '/api/stream' ? next() : compressor(c, next)));
@@ -233,12 +222,11 @@ export function createApp(deps: AppDeps) {
   });
   app.use('/api/*', bodyLimit({ maxSize: 32 * 1024, onError: (c) => fail(c, 413, 'too_large', 'Zahtev je prevelik.') }));
   app.use('/api/*', async (c, next) => {
-    const m = c.req.method;
-    if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return next();
+    const { method } = c.req;
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next();
     if (c.req.path !== '/api/unsubscribe') {
-      // A cross-site form can only POST, and not as JSON; other methods need a CORS preflight, which is never granted.
-      // A foreign Origin is refused outright.
-      if (m === 'POST' && !(c.req.header('content-type') ?? '').includes('application/json')) return fail(c, 415, 'unsupported', 'Očekuje se JSON.');
+      // Only the unsubscribe link needs to accept a plain form POST.
+      if (method === 'POST' && !(c.req.header('content-type') ?? '').includes('application/json')) return fail(c, 415, 'unsupported', 'Očekuje se JSON.');
       const origin = c.req.header('origin');
       if (origin) {
         let host = '';
@@ -254,8 +242,7 @@ export function createApp(deps: AppDeps) {
     return next();
   });
 
-  // Everything else under /api (health, config, session, sign-in, invites, stream, unsubscribe) is public, and unknown
-  // paths fall through to the JSON 404.
+  // Unlisted paths are public, including the JSON 404.
   const PRIVATE = ['me', 'friends', 'listings', 'facets', 'hidden', 'favorites', 'compare', 'market', 'searches', 'notifications', 'feed', 'feedback', 'admin'];
   const isPrivate = (path: string) => PRIVATE.some((p) => path === `/api/${p}` || path.startsWith(`/api/${p}/`));
   app.use('/api/*', async (c, next) => {
@@ -268,8 +255,6 @@ export function createApp(deps: AppDeps) {
   });
   app.use('/api/admin/*', async (c, next) => (c.var.user.role === 'admin' ? next() : fail(c, 403, 'forbidden', 'Samo za admina.')));
 
-  // --- public -------------------------------------------------------------------------------------
-
   app.get('/api/health', (c) => c.json({ ok: true, version: VERSION, now: clock() } satisfies HealthDTO));
 
   app.get('/api/config', (c) =>
@@ -281,7 +266,6 @@ export function createApp(deps: AppDeps) {
     } satisfies PublicConfigDTO),
   );
 
-  /** Who this browser is signed in as (null: nobody), without an error status for the signed-out case. */
   app.get('/api/session', (c) => {
     const s = accounts.session(getCookie(c, SESSION_COOKIE));
     if (s?.renewed) setSession(c, getCookie(c, SESSION_COOKIE)!);
@@ -320,7 +304,6 @@ export function createApp(deps: AppDeps) {
   });
 
   app.post('/api/auth/dev', async (c) => {
-    // Only for local development: the flag must be on and the request must come from this machine, not a proxy.
     const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer(c) ?? '');
     if (!config.devLogin || !local || c.req.header('x-forwarded-for')) return fail(c, 404, 'not_found', 'Nije pronađeno.');
     const body = await parse(c, z.object({ name }));
@@ -369,25 +352,23 @@ export function createApp(deps: AppDeps) {
     return c.html(unsubscribePage('Obaveštenja su pauzirana', 'Uključi ih ponovo kad poželiš, na strani Alarmi u aplikaciji.'));
   });
 
-  // --- me -----------------------------------------------------------------------------------------
-
   app.get('/api/me', (c) => c.json(toMe(c.var.user)));
 
   app.patch('/api/me', async (c) => {
     const body = await parse(c, meSchema);
     if (!body.ok) return body.res;
-    const u = c.var.user;
-    const d = body.data;
+    const { user } = c.var;
+    const patch = body.data;
     store.run(
       'UPDATE users SET name = ?, home_city = ?, quiet_start = ?, quiet_end = ?, alerts_paused = ? WHERE id = ?',
-      d.name ?? u.name,
-      d.homeCity ?? u.home_city,
-      d.quietStart !== undefined ? d.quietStart : u.quiet_start,
-      d.quietEnd !== undefined ? d.quietEnd : u.quiet_end,
-      d.alertsPaused !== undefined ? (d.alertsPaused ? 1 : 0) : u.alerts_paused,
-      u.id,
+      patch.name ?? user.name,
+      patch.homeCity ?? user.home_city,
+      patch.quietStart !== undefined ? patch.quietStart : user.quiet_start,
+      patch.quietEnd !== undefined ? patch.quietEnd : user.quiet_end,
+      patch.alertsPaused === undefined ? user.alerts_paused : Number(patch.alertsPaused),
+      user.id,
     );
-    return c.json(toMe(accounts.user(u.id)!));
+    return c.json(toMe(accounts.user(user.id)!));
   });
 
   app.get('/api/friends', (c) =>
@@ -395,8 +376,6 @@ export function createApp(deps: AppDeps) {
       store.all<FriendDTO>('SELECT id, name FROM users WHERE removed_at IS NULL AND id <> ? ORDER BY name', c.var.user.id),
     ),
   );
-
-  // --- listings -----------------------------------------------------------------------------------
 
   app.get('/api/listings', (c) => {
     const parsed = queryFilters(c.req.query('f'));
@@ -412,16 +391,19 @@ export function createApp(deps: AppDeps) {
       const rows = store.all<{ brand: string; model: string; n: number }>(
         "SELECT brand, model, COUNT(*) AS n FROM listings WHERE superseded = 0 AND status = 'active' GROUP BY brand, model",
       );
-      const brands = new Map<string, { brand: string; count: number; models: { model: string; count: number }[] }>();
-      for (const r of rows) {
-        let b = brands.get(r.brand);
-        if (!b) brands.set(r.brand, (b = { brand: r.brand, count: 0, models: [] }));
-        b.count += r.n;
-        if (r.model) b.models.push({ model: r.model, count: r.n });
+      const brands = new Map<string, FacetsDTO['brands'][number]>();
+      for (const row of rows) {
+        let brand = brands.get(row.brand);
+        if (!brand) {
+          brand = { brand: row.brand, count: 0, models: [] };
+          brands.set(row.brand, brand);
+        }
+        brand.count += row.n;
+        if (row.model) brand.models.push({ model: row.model, count: row.n });
       }
-      const coll = (a: string, b: string) => a.localeCompare(b, 'sr-Latn', { numeric: true });
-      const list = [...brands.values()].sort((a, b) => coll(a.brand, b.brand));
-      for (const b of list) b.models.sort((x, y) => coll(x.model, y.model));
+      const { compare } = new Intl.Collator('sr-Latn', { numeric: true });
+      const list = [...brands.values()].sort((a, b) => compare(a.brand, b.brand));
+      for (const brand of list) brand.models.sort((a, b) => compare(a.model, b.model));
       facets = { at: clock(), data: { brands: list, cities: [...CITY_NAMES] } };
     }
     return c.json(facets.data);
@@ -452,7 +434,7 @@ export function createApp(deps: AppDeps) {
   app.post('/api/listings/:id/favorite', async (c) => {
     const row = requestedListing(c);
     if (!row) return fail(c, 404, 'not_found', 'Ovaj oglas ne postoji u bazi.');
-    const body = await parse(c, z.object({ on: z.boolean() }));
+    const body = await parse(c, toggleBody);
     if (!body.ok) return body.res;
     if (body.data.on) {
       store.run('INSERT OR IGNORE INTO favorites (user_id, vehicle_id, created_at, price_at_add) VALUES (?, ?, ?, ?)', c.var.user.id, row.vehicle_id, clock(), row.price);
@@ -480,7 +462,7 @@ export function createApp(deps: AppDeps) {
   app.post('/api/listings/:id/hide', async (c) => {
     const row = requestedListing(c);
     if (!row) return fail(c, 404, 'not_found', 'Ovaj oglas ne postoji u bazi.');
-    const body = await parse(c, z.object({ on: z.boolean() }));
+    const body = await parse(c, toggleBody);
     if (!body.ok) return body.res;
     if (body.data.on) store.run('INSERT OR IGNORE INTO hidden (user_id, vehicle_id, created_at) VALUES (?, ?, ?)', c.var.user.id, row.vehicle_id, clock());
     else store.run('DELETE FROM hidden WHERE user_id = ? AND vehicle_id = ?', c.var.user.id, row.vehicle_id);
@@ -538,7 +520,7 @@ export function createApp(deps: AppDeps) {
       .slice(0, 4)
       .map(Number);
     const ctx = ctxOf(c.var.user);
-    const rows = ids.map((id) => listingRow(id)).filter((r): r is ListingRow => r !== undefined);
+    const rows = ids.map(listingRow).filter((row) => row !== undefined);
     const cards = cardIndex(store, rows.map((row) => row.id), ctx);
     return c.json(
       rows.map((r) => ({
@@ -558,10 +540,7 @@ export function createApp(deps: AppDeps) {
     );
   });
 
-  // --- market -------------------------------------------------------------------------------------
-
-  // Market stats don't depend on who asks (except for the distance from home), and a broad one reads much of the
-  // table, so they are kept for a few minutes.
+  // Only distance filters make market stats depend on the user's location.
   const marketCache = new Map<string, { at: number; data: MarketDTO }>();
   app.get('/api/market', (c) => {
     const parsed = queryFilters(c.req.query('f'));
@@ -587,7 +566,7 @@ export function createApp(deps: AppDeps) {
     const ctx = ctxOf(c.var.user);
     const where = buildWhere({ ...toMarketFilters(parsed.data), status: 'active' }, ctx);
     const since = clock() - days * DAY;
-    // Old price: before the first change in the window; new price: now. Only cars that are cheaper overall.
+    // Measure the net drop since the first price change in the window.
     const rows = store.all<{ listing_id: number; at: number; old_value: number; new_value: number }>(
       `SELECT l.id AS listing_id, MAX(e.at) AS at, l.price AS new_value,
          (SELECT e2.old_value FROM listing_events e2 WHERE e2.listing_id = l.id AND e2.kind = 'price' AND e2.at >= ? ORDER BY e2.at, e2.id LIMIT 1) AS old_value
@@ -608,10 +587,8 @@ export function createApp(deps: AppDeps) {
     );
   });
 
-  // --- saved searches -----------------------------------------------------------------------------
-
   const toSearchDTO = (s: SavedSearchRow, u: UserRow): SavedSearchDTO => {
-    const filters = normalizeFilters(JSON.parse(s.filters));
+    const filters = readSavedFilters(s.filters);
     const ctx = ctxOf(u);
     return {
       id: s.id,
@@ -641,12 +618,12 @@ export function createApp(deps: AppDeps) {
     ),
   );
 
-  const insertSearch = (userId: number, nm: string, filters: Filters, sort: Sort, alertsOn: boolean, sharedBy: number | null) => {
+  const insertSearch = (userId: number, name: string, filters: Filters, sort: Sort, alertsOn: boolean, sharedBy: number | null) => {
     const now = clock();
     return store.run(
       'INSERT INTO saved_searches (user_id, name, filters, sort, alerts, shared_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       userId,
-      nm,
+      name,
       JSON.stringify(filters),
       sort,
       alertsOn ? 1 : 0,
@@ -661,35 +638,35 @@ export function createApp(deps: AppDeps) {
     if (!body.ok) return body.res;
     const count = store.get<{ n: number }>('SELECT COUNT(*) AS n FROM saved_searches WHERE user_id = ? AND deleted_at IS NULL', c.var.user.id)!.n;
     if (count >= MAX_SEARCHES) return fail(c, 400, 'too_many', `Najviše ${MAX_SEARCHES} sačuvanih pretraga.`);
-    const d = body.data;
-    const id = insertSearch(c.var.user.id, d.name || suggestName(d.filters), d.filters, d.sort, d.alerts, null);
+    const { name, filters, sort, alerts } = body.data;
+    const id = insertSearch(c.var.user.id, name || suggestName(filters), filters, sort, alerts, null);
     return c.json(toSearchDTO(store.get<SavedSearchRow>('SELECT * FROM saved_searches WHERE id = ?', id)!, c.var.user), 201);
   });
 
   app.patch('/api/searches/:id', async (c) => {
-    const s = ownSearch(c);
-    if (!s) return fail(c, 404, 'not_found', 'Ta pretraga ne postoji.');
+    const saved = ownSearch(c);
+    if (!saved) return fail(c, 404, 'not_found', 'Ta pretraga ne postoji.');
     const body = await parse(c, searchPatch);
     if (!body.ok) return body.res;
-    const d = body.data;
-    const filters = d.filters ? JSON.stringify(d.filters) : s.filters;
+    const patch = body.data;
+    const filters = patch.filters ? JSON.stringify(patch.filters) : saved.filters;
     const now = clock();
-    // New filters: only cars that appear from now on are news (not the ones the old filters left out until now).
-    const alertsSince = filters !== s.filters ? now : s.alerts_since;
-    // A name that is still the automatic one follows the new filters; a name the user picked stays.
-    const autoNamed = d.filters && s.name === suggestName(normalizeFilters(JSON.parse(s.filters)));
+    // Changing filters must not trigger alerts for existing listings.
+    const alertsSince = filters !== saved.filters ? now : saved.alerts_since;
+    let name = saved.name;
+    if (patch.filters && name === suggestName(readSavedFilters(saved.filters))) name = suggestName(patch.filters);
     store.run(
       'UPDATE saved_searches SET name = ?, filters = ?, sort = ?, alerts = ?, alerts_since = ?, in_feed = ?, updated_at = ? WHERE id = ?',
-      d.name || (autoNamed ? suggestName(d.filters!) : s.name),
+      patch.name || name,
       filters,
-      d.sort ?? s.sort,
-      d.alerts === undefined ? s.alerts : d.alerts ? 1 : 0,
+      patch.sort ?? saved.sort,
+      patch.alerts === undefined ? saved.alerts : Number(patch.alerts),
       alertsSince,
-      d.inFeed === undefined ? s.in_feed : d.inFeed ? 1 : 0,
+      patch.inFeed === undefined ? saved.in_feed : Number(patch.inFeed),
       now,
-      s.id,
+      saved.id,
     );
-    return c.json(toSearchDTO(store.get<SavedSearchRow>('SELECT * FROM saved_searches WHERE id = ?', s.id)!, c.var.user));
+    return c.json(toSearchDTO(store.get<SavedSearchRow>('SELECT * FROM saved_searches WHERE id = ?', saved.id)!, c.var.user));
   });
 
   app.delete('/api/searches/:id', (c) => {
@@ -706,13 +683,11 @@ export function createApp(deps: AppDeps) {
     if (!body.ok) return body.res;
     const to = friend(c.var.user, body.data.to);
     if (!to) return fail(c, 404, 'not_found', 'Ta osoba nije u aplikaciji.');
-    // The friend gets their own copy, alerts off until they turn them on.
-    const copy = insertSearch(to.id, s.name, normalizeFilters(JSON.parse(s.filters)), s.sort, false, c.var.user.id);
+    // Shared searches are opt-in for alerts.
+    const copy = insertSearch(to.id, s.name, readSavedFilters(s.filters), s.sort, false, c.var.user.id);
     alerts.notify(to.id, `sharesearch:${c.var.user.id}:${copy}`, 'share_search', { searchId: copy, fromUser: c.var.user.id, note: body.data.note || null });
     return c.json({ ok: true });
   });
-
-  // --- notifications ------------------------------------------------------------------------------
 
   const unseen = (userId: number) =>
     store.get<{ n: number }>('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND seen_at IS NULL', userId)!.n;
@@ -754,15 +729,13 @@ export function createApp(deps: AppDeps) {
     return c.json({ unseen: n });
   });
 
-  // --- feed -------------------------------------------------------------------------------------
-
   const feedSearches = (userId: number) =>
     store
       .all<{ id: number; name: string; filters: string; in_feed: number }>(
         'SELECT id, name, filters, in_feed FROM saved_searches WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at',
         userId,
       )
-      .map((r) => ({ id: r.id, name: r.name, filters: normalizeFilters(JSON.parse(r.filters)), inFeed: r.in_feed === 1 }));
+      .map((r) => ({ id: r.id, name: r.name, filters: readSavedFilters(r.filters), inFeed: r.in_feed === 1 }));
   const feedSeenAt = (userId: number) => store.get<{ t: number | null }>('SELECT feed_seen_at AS t FROM users WHERE id = ?', userId)?.t ?? null;
 
   app.get('/api/feed', (c) => {
@@ -773,16 +746,16 @@ export function createApp(deps: AppDeps) {
     return c.json({ ...page, seenAt: feedSeenAt(c.var.user.id), included: included.length, searchCount: all.length } satisfies FeedDTO);
   });
 
-  app.get('/api/feed/count', (c) =>
-    c.json({ unseen: feedNewCount(store, feedSearches(c.var.user.id).filter((s) => s.inFeed), ctxOf(c.var.user), feedSeenAt(c.var.user.id)) }),
-  );
+  app.get('/api/feed/count', (c) => {
+    const { user } = c.var;
+    const included = feedSearches(user.id).filter((search) => search.inFeed);
+    return c.json({ unseen: feedNewCount(store, included, ctxOf(user), feedSeenAt(user.id)) });
+  });
 
   app.post('/api/feed/seen', (c) => {
     store.run('UPDATE users SET feed_seen_at = ? WHERE id = ?', clock(), c.var.user.id);
     return c.json({ unseen: 0 });
   });
-
-  // --- admin --------------------------------------------------------------------------------------
 
   app.post('/api/feedback', async (c) => {
     const body = await parse(c, z.object({ text: feedbackText }));
@@ -885,8 +858,6 @@ export function createApp(deps: AppDeps) {
     return c.json({ ok: true, paused: col.paused });
   });
 
-  // --- live stream --------------------------------------------------------------------------------
-
   app.get('/api/stream', (c) => {
     const outgoing = c.env?.outgoing;
     if (!outgoing) return fail(c, 500, 'internal', 'Strim nije dostupan.');
@@ -906,8 +877,6 @@ export function createApp(deps: AppDeps) {
     if (user) hub.send(id, { type: 'inbox', unseen: unseen(user.id) });
     return RESPONSE_ALREADY_SENT;
   });
-
-  // --- web app ------------------------------------------------------------------------------------
 
   if (config.staticDir) {
     const root = config.staticDir;
