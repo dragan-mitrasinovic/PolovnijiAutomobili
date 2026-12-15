@@ -40,7 +40,6 @@ export function parseRoute(pathname: string): Route {
 const listeners = new Set<() => void>();
 const scrolls = new Map<string, number>();
 
-/** Pages opened inside the app carry this state, so "back" knows it stays in the app. */
 const IN_APP = { inApp: true };
 
 export function navigate(to: string, opts: { replace?: boolean } = {}): void {
@@ -51,17 +50,15 @@ export function navigate(to: string, opts: { replace?: boolean } = {}): void {
   listeners.forEach((l) => l());
 }
 
-/** Where a page was scrolled when the user left it (restored when coming back). */
 export function savedScroll(pathname: string): number {
   return scrolls.get(pathname) ?? 0;
 }
 
-/** The page starts over from the top next time (e.g. its list was reloaded). */
 export function forgetScroll(pathname: string): void {
   scrolls.delete(pathname);
 }
 
-/** Back within the app; a page opened directly (e.g. from an email) goes to `fallback` instead of leaving. */
+// A direct link has no in-app history to go back to.
 export function back(fallback = '/'): void {
   if ((history.state as { inApp?: boolean } | null)?.inApp) history.back();
   else navigate(fallback, { replace: true });

@@ -89,7 +89,7 @@ function PausedBanner() {
 export function App({ onSignOut }: { onSignOut: () => void }) {
   const route = useRoute();
 
-  // The search list and the feed stay mounted under other pages, so coming back keeps their place.
+  // Keep both lists mounted so back navigation restores their scroll positions.
   useEffect(() => {
     if (route.page === 'search') requestAnimationFrame(() => window.scrollTo({ top: savedScroll('/') }));
     else if (route.page === 'feed') requestAnimationFrame(() => window.scrollTo({ top: savedScroll('/feed') }));

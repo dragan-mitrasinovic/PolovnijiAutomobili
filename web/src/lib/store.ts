@@ -7,7 +7,6 @@ export interface Store<T> {
   subscribe(fn: () => void): () => void;
 }
 
-/** A tiny shared state, optionally remembered in localStorage under `key`. */
 export function createStore<T>(initial: T, key?: string, validate: (v: T) => T = (v) => v): Store<T> {
   let value = key ? validate(load(key, initial)) : initial;
   const listeners = new Set<() => void>();

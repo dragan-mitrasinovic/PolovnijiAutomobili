@@ -1,14 +1,13 @@
 import { plural } from '../../../shared/format';
 import { DAY, HOUR, MINUTE, TZ } from '../../../shared/time';
 
-/** "upravo", "pre 5 min", "pre 3 h", "juče", "pre 4 dana", then a date. */
 export function ago(at: number | null, now = Date.now()): string {
   if (at === null) return '';
-  const d = now - at;
-  if (d < MINUTE) return 'upravo';
-  if (d < HOUR) return `pre ${Math.floor(d / MINUTE)} min`;
-  if (d < DAY) return `pre ${Math.floor(d / HOUR)} h`;
-  const days = Math.floor(d / DAY);
+  const elapsed = now - at;
+  if (elapsed < MINUTE) return 'upravo';
+  if (elapsed < HOUR) return `pre ${Math.floor(elapsed / MINUTE)} min`;
+  if (elapsed < DAY) return `pre ${Math.floor(elapsed / HOUR)} h`;
+  const days = Math.floor(elapsed / DAY);
   if (days === 1) return 'juče';
   if (days < 60) return `pre ${days} ${plural(days, 'dan', 'dana', 'dana')}`;
   return date(at);

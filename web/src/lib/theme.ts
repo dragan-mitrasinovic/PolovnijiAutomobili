@@ -16,10 +16,6 @@ function storedTheme(): Theme | null {
   }
 }
 
-/**
- * The theme is one value for the whole app (a tiny store), not state per component: everything that reads it, like
- * the switch and the Google sign-in button, changes together.
- */
 let chosen: Theme | null = storedTheme();
 const listeners = new Set<() => void>();
 
@@ -34,7 +30,6 @@ function changed(): void {
   for (const listener of listeners) listener();
 }
 
-// Follows the device until the user picks a theme, and a pick made in another tab.
 const onSystemChange = () => {
   if (!chosen) changed();
 };
@@ -58,7 +53,6 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** Flips light ↔ dark; the pick is remembered and wins over the device setting from then on. */
 export function toggleTheme(): void {
   chosen = isDark() ? 'light' : 'dark';
   try {
@@ -69,7 +63,6 @@ export function toggleTheme(): void {
   changed();
 }
 
-/** Whether the dark theme is on, and the switch. Every component using it re-renders on a change. */
 export function useTheme(): [dark: boolean, toggle: () => void] {
   return [useSyncExternalStore(subscribe, isDark), toggleTheme];
 }

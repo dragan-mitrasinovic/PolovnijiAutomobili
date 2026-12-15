@@ -1,5 +1,4 @@
-// Applies the saved or system theme before first paint, so the page never flashes the wrong theme.
-// External file rather than inline, so a strict CSP never has to allow inline scripts. Keep in sync with web/src/lib/theme.ts.
+// Run before first paint without inline scripts. Keep in sync with web/src/lib/theme.ts.
 (function () {
   var pref = null;
   try {

@@ -12,7 +12,6 @@ export class ApiFailure extends Error {
 
 const signedOutListeners = new Set<() => void>();
 
-/** Called when the server says the session is gone (signed out elsewhere, removed by the admin). */
 export function onSignedOut(fn: () => void): () => void {
   signedOutListeners.add(fn);
   return () => signedOutListeners.delete(fn);
