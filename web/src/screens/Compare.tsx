@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { formatPrice } from '../../../shared/format';
+import { formatKm, formatPrice } from '../../../shared/format';
 import type { ListingCard, MarketPositionDTO } from '../../../shared/types';
 import { Photo } from '../components/Photo';
 import { Empty, ErrorBox, PageHeader, Spinner } from '../components/ui';
@@ -26,7 +26,6 @@ type CompareItem = ListingCard & {
 interface Row {
   label: string;
   value: (c: CompareItem) => string;
-  /** Picks the best car on this row (highlighted). */
   best?: (c: CompareItem) => number | null;
   better?: 'low' | 'high';
 }
@@ -35,7 +34,7 @@ const ROWS: Row[] = [
   { label: 'Cena', value: (c) => formatPrice(c.price, c.currency), best: (c) => c.price, better: 'low' },
   { label: 'Prema tržištu', value: (c) => (c.market ? `jeftiniji od ${100 - c.market.percentile}%` : '–'), best: (c) => (c.market ? c.market.percentile : null), better: 'low' },
   { label: 'Godište', value: (c) => (c.year ? `${c.year}.` : '–'), best: (c) => c.year, better: 'high' },
-  { label: 'Kilometraža', value: (c) => (c.mileage !== null ? `${c.mileage.toLocaleString('sr-Latn-RS')} km` : '–'), best: (c) => c.mileage, better: 'low' },
+  { label: 'Kilometraža', value: (c) => formatKm(c.mileage) ?? '–', best: (c) => c.mileage, better: 'low' },
   { label: 'Snaga', value: (c) => (c.powerHp ? `${c.powerHp} KS` : '–'), best: (c) => c.powerHp, better: 'high' },
   { label: 'Kubikaža', value: (c) => (c.engineCc ? `${c.engineCc} cm³` : '–') },
   { label: 'Gorivo', value: (c) => c.fuel ?? '–' },
@@ -58,9 +57,9 @@ export function CompareScreen() {
   const items = (data ?? []).filter((c) => ids.includes(c.id));
   const bestOf = (row: Row): number | null => {
     if (!row.best || items.length < 2) return null;
-    const vals = items.map((c) => row.best!(c)).filter((v): v is number => v !== null);
-    if (vals.length < 2) return null;
-    return row.better === 'low' ? Math.min(...vals) : Math.max(...vals);
+    const values = items.map(row.best).filter((value) => value !== null);
+    if (values.length < 2) return null;
+    return row.better === 'low' ? Math.min(...values) : Math.max(...values);
   };
   return (
     <div className="pb-28">

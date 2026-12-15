@@ -1,3 +1,4 @@
+import type { TelemetryBucketDTO } from '../../../shared/types';
 import { compact, ticks } from '../lib/axis';
 
 export { compact, ticks };
@@ -11,7 +12,6 @@ function scale(domain: [number, number], range: [number, number]) {
   return (v: number) => (d1 === d0 ? (r0 + r1) / 2 : r0 + ((v - d0) / (d1 - d0)) * (r1 - r0));
 }
 
-/** The values' range with a little padding; ranges of non-negative values (prices, km) never dip below zero. */
 function extent(values: number[], pad = 0.04): [number, number] {
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -19,7 +19,20 @@ function extent(values: number[], pad = 0.04): [number, number] {
   return [min >= 0 ? Math.max(0, min - p) : min - p, max + p];
 }
 
-function Axes({ xs, ys, x, y, h, xFmt, yFmt }: { xs: number[]; ys: number[]; x: (v: number) => number; y: (v: number) => number; h: number; xFmt: (v: number) => string; yFmt: (v: number) => string }) {
+interface AxisLabels {
+  xFmt: (value: number) => string;
+  yFmt: (value: number) => string;
+}
+
+interface AxesProps extends AxisLabels {
+  xs: number[];
+  ys: number[];
+  x: (value: number) => number;
+  y: (value: number) => number;
+  h: number;
+}
+
+function Axes({ xs, ys, x, y, h, xFmt, yFmt }: AxesProps) {
   return (
     <g fontSize="10" style={{ fill: 'var(--color-text-muted)' }}>
       {ys.map((v) => (
@@ -42,13 +55,16 @@ function Axes({ xs, ys, x, y, h, xFmt, yFmt }: { xs: number[]; ys: number[]; x: 
 export interface ScatterPoint {
   x: number;
   y: number;
-  /** Drawn on top, larger, in the accent color. */
   self?: boolean;
-  /** Removed (sold) cars: faded. */
   faded?: boolean;
 }
 
-export function Scatter({ points, xFmt, yFmt, label, height = 220 }: { points: ScatterPoint[]; xFmt: (v: number) => string; yFmt: (v: number) => string; label: string; height?: number }) {
+interface PlotProps extends AxisLabels {
+  label: string;
+  height?: number;
+}
+
+export function Scatter({ points, xFmt, yFmt, label, height = 220 }: PlotProps & { points: ScatterPoint[] }) {
   if (points.length < 2) return null;
   const xd = extent(points.map((p) => p.x));
   const yd = extent(points.map((p) => p.y));
@@ -73,7 +89,6 @@ export function Scatter({ points, xFmt, yFmt, label, height = 220 }: { points: S
   );
 }
 
-/** Median per row with the middle half as a bar (e.g. price by model year). */
 export function RangeChart({ rows, label }: { rows: { label: string; median: number; p25: number; p75: number; count: number }[]; label: string }) {
   if (!rows.length) return null;
   const max = Math.max(...rows.map((r) => r.p75));
@@ -97,8 +112,7 @@ export function RangeChart({ rows, label }: { rows: { label: string; median: num
   );
 }
 
-/** A line over time; `step` draws prices as steps (a price holds until it changes). */
-export function LineChart({ points, xFmt, yFmt, label, step = false, height = 170 }: { points: { x: number; y: number }[]; xFmt: (v: number) => string; yFmt: (v: number) => string; label: string; step?: boolean; height?: number }) {
+export function LineChart({ points, xFmt, yFmt, label, step = false, height = 170 }: PlotProps & { points: { x: number; y: number }[]; step?: boolean }) {
   if (points.length < 2) return null;
   const xd: [number, number] = [points[0]!.x, points.at(-1)!.x];
   const yd = extent(points.map((p) => p.y), 0.15);
@@ -118,7 +132,6 @@ export function LineChart({ points, xFmt, yFmt, label, step = false, height = 17
   );
 }
 
-/** Where a price sits among similar cars: the middle half as a band, the median, and this car's marker. */
 export function PositionBar({ p25, median, p75, value }: { p25: number; median: number; p75: number; value: number }) {
   const lo = Math.min(p25, value) * 0.92;
   const hi = Math.max(p75, value) * 1.08;
@@ -141,17 +154,6 @@ export function PositionBar({ p25, median, p75, value }: { p25: number; median: 
   );
 }
 
-export interface ActivityBucket {
-  at: number;
-  requests: number;
-  refused: number;
-  serverErrors: number;
-  networkErrors: number;
-  backoffMin: number;
-  pausedMin: number;
-}
-
-/** The parts of each bar, bottom up, and the colors the legend uses too. */
 export const ACTIVITY_PARTS = [
   { key: 'ok', label: 'U redu', color: 'var(--color-chart-1)' },
   { key: 'serverErrors', label: 'Greška servera (5xx)', color: 'var(--color-warn)' },
@@ -159,11 +161,15 @@ export const ACTIVITY_PARTS = [
   { key: 'refused', label: 'Odbijeno (403/429)', color: 'var(--color-bad)' },
 ] as const;
 
-/**
- * Requests per time bucket, stacked by outcome; behind the bars, the share of the bucket the collector spent in backoff
- * (red) or paused (grey). Hovering a bucket shows its numbers.
- */
-export function ActivityChart({ buckets, bucketMs, xFmt, describe, height = 180 }: { buckets: ActivityBucket[]; bucketMs: number; xFmt: (at: number) => string; describe: (b: ActivityBucket) => string; height?: number }) {
+interface ActivityChartProps {
+  buckets: TelemetryBucketDTO[];
+  bucketMs: number;
+  xFmt: (at: number) => string;
+  describe: (bucket: TelemetryBucketDTO, bucketMs: number) => string;
+  height?: number;
+}
+
+export function ActivityChart({ buckets, bucketMs, xFmt, describe, height = 180 }: ActivityChartProps) {
   if (!buckets.length) return null;
   const max = Math.max(1, ...buckets.map((b) => b.requests));
   const ys = ticks(0, max, 3);
@@ -208,12 +214,12 @@ export function ActivityChart({ buckets, bucketMs, xFmt, describe, height = 180 
               if (!v) return null;
               const y0 = y(base);
               base += v;
-              // Errors are few next to the normal requests: at least 2 px so they never disappear.
+              // Keep rare errors visible even in high-volume buckets.
               const h = Math.max(p.key === 'ok' ? 0 : 2, y0 - y(base));
               return <rect key={p.key} x={x(i) + slot * 0.1} y={y0 - h} width={Math.max(0.6, slot * 0.8)} height={h} style={{ fill: p.color }} />;
             })}
             <rect x={x(i)} y={PAD.t} width={slot} height={height - PAD.b - PAD.t} fill="transparent">
-              <title>{describe(b)}</title>
+              <title>{describe(b, bucketMs)}</title>
             </rect>
           </g>
         );

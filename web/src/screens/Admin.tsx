@@ -142,7 +142,6 @@ function describeBucket(b: TelemetryBucketDTO, bucketMs: number): string {
   return parts.join(' · ');
 }
 
-/** Requests to PA over time, by outcome, and the collector's timeline: what to look at when something goes wrong. */
 function History() {
   const [days, setDays] = useState<number>(2);
   const { data: t, error, reload } = useGet<TelemetryDTO>(`/api/admin/telemetry?days=${days}`);
@@ -167,7 +166,7 @@ function History() {
       ) : (
         <>
           <div className="mt-3">
-            <ActivityChart buckets={t.buckets} bucketMs={t.bucketMs} xFmt={dateTime} describe={(b) => describeBucket(b as TelemetryBucketDTO, t.bucketMs)} />
+            <ActivityChart buckets={t.buckets} bucketMs={t.bucketMs} xFmt={dateTime} describe={describeBucket} />
           </div>
           <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-text-muted">
             {ACTIVITY_PARTS.map((p) => (

@@ -59,33 +59,33 @@ function Timeline({ events, currency }: { events: ListingEventDTO[]; currency: s
   );
 }
 
-/** Price over time from the events (first price, then each change, then today). */
-function priceSeries(l: ListingDetailDTO): { x: number; y: number }[] {
-  const changes = l.events.filter((e) => e.kind === 'price' && e.newValue !== null);
-  const start = l.vehicleSince ?? l.publishedAt ?? Date.now();
-  const first = changes[0]?.oldValue ?? l.firstPrice ?? l.price;
+function priceSeries(listing: ListingDetailDTO): { x: number; y: number }[] {
+  const changes = listing.events.filter((event) => event.kind === 'price' && event.newValue !== null);
+  const start = listing.vehicleSince ?? listing.publishedAt ?? Date.now();
+  const first = changes[0]?.oldValue ?? listing.firstPrice ?? listing.price;
   if (first === null) return [];
-  const pts = [{ x: start, y: first }, ...changes.map((e) => ({ x: e.at, y: e.newValue! }))];
-  if (l.price !== null) pts.push({ x: l.status === 'removed' && l.removedAt ? l.removedAt : Date.now(), y: l.price });
-  return pts;
+  const points = [{ x: start, y: first }, ...changes.map((event) => ({ x: event.at, y: event.newValue! }))];
+  if (listing.price !== null) {
+    const end = listing.status === 'removed' && listing.removedAt ? listing.removedAt : Date.now();
+    points.push({ x: end, y: listing.price });
+  }
+  return points;
 }
 
-/**
- * Where the price sits among similar cars. Quick toggles narrow the comparison down and "Prilagodi" opens every filter
- * that makes sense for it; both work on the same filters, kept for this car only (not remembered).
- */
-function MarketPosition({ l }: { l: ListingDetailDTO }) {
+function MarketPosition({ listing }: { listing: ListingDetailDTO }) {
   const me = useStore(meState);
-  const defaults = useMemo(() => similarFilters(l), [l]);
-  const [f, setF] = useState(defaults);
+  const defaults = useMemo(() => similarFilters(listing), [listing]);
+  const [filters, setFilters] = useState(defaults);
   const [sheetOpen, setSheetOpen] = useState(false);
-  const toggles = similarToggles(l);
-  const custom = JSON.stringify(f) !== JSON.stringify(similarFilters(l, toggles.filter((t) => similarToggleOn(l, f, t.key)).map((t) => t.key)));
-  const path = JSON.stringify(f) === JSON.stringify(defaults) ? null : `/api/listings/${l.id}/market?f=${encodeURIComponent(JSON.stringify(f))}`;
+  const toggles = similarToggles(listing);
+  const selected = toggles.filter(({ key }) => similarToggleOn(listing, filters, key)).map(({ key }) => key);
+  const filterKey = JSON.stringify(filters);
+  const custom = filterKey !== JSON.stringify(similarFilters(listing, selected));
+  const path = filterKey === JSON.stringify(defaults) ? null : `/api/listings/${listing.id}/market?f=${encodeURIComponent(filterKey)}`;
   const narrowed = useGet<{ market: MarketPositionDTO | null }>(path);
-  const m = path ? narrowed.data?.market : l.market;
+  const market = path ? narrowed.data?.market : listing.market;
   const pending = path !== null && narrowed.loading;
-  const scope = describeFilters({ ...f, withPrice: false });
+  const scope = describeFilters({ ...filters, withPrice: false });
 
   return (
     <Section title="Cena u odnosu na tržište">
@@ -94,11 +94,17 @@ function MarketPosition({ l }: { l: ListingDetailDTO }) {
           <button type="button" className={`chip shrink-0 py-1 text-xs ${custom ? 'chip-on' : ''}`} aria-pressed={custom} onClick={() => setSheetOpen(true)}>
             <SlidersHorizontal size={14} aria-hidden /> Prilagodi
           </button>
-          {toggles.map((t) => {
-            const on = similarToggleOn(l, f, t.key);
+          {toggles.map(({ key, label }) => {
+            const on = selected.includes(key);
             return (
-              <button key={t.key} type="button" className={`chip shrink-0 py-1 text-xs ${on ? 'chip-on' : ''}`} aria-pressed={on} onClick={() => setF(setSimilarToggle(l, f, t.key, !on))}>
-                {t.label}
+              <button
+                key={key}
+                type="button"
+                className={`chip shrink-0 py-1 text-xs ${on ? 'chip-on' : ''}`}
+                aria-pressed={on}
+                onClick={() => setFilters(setSimilarToggle(listing, filters, key, !on))}
+              >
+                {label}
               </button>
             );
           })}
@@ -106,35 +112,35 @@ function MarketPosition({ l }: { l: ListingDetailDTO }) {
         <div className={pending ? 'opacity-60 transition-opacity' : 'transition-opacity'} aria-busy={pending}>
           {path && narrowed.error && !narrowed.data ? (
             <ErrorBox message={narrowed.error} onRetry={narrowed.reload} />
-          ) : m ? (
+          ) : market && listing.price !== null ? (
             <>
               <p className="text-sm text-text">
-                {m.percentile <= 25 ? '🟢 ' : m.percentile >= 75 ? '🔴 ' : '🟡 '}
-                Jeftiniji od <b>{100 - m.percentile}%</b> sličnih ({scope.join(', ')}, {m.count} {plural(m.count, 'oglas', 'oglasa', 'oglasa')}). Srednja cena:{' '}
-                <b>{formatPrice(m.median, l.currency)}</b>.
+                {market.percentile <= 25 ? '🟢 ' : market.percentile >= 75 ? '🔴 ' : '🟡 '}
+                Jeftiniji od <b>{100 - market.percentile}%</b> sličnih ({scope.join(', ')}, {market.count} {plural(market.count, 'oglas', 'oglasa', 'oglasa')}). Srednja cena:{' '}
+                <b>{formatPrice(market.median, listing.currency)}</b>.
               </p>
-              <PositionBar p25={m.p25} median={m.median} p75={m.p75} value={l.price!} />
+              <PositionBar p25={market.p25} median={market.median} p75={market.p75} value={listing.price} />
               <Scatter
                 label="Cena prema kilometraži sličnih automobila"
-                points={m.points.map((p) => ({ x: p.mileage, y: p.price, self: p.self }))}
+                points={market.points.map((p) => ({ x: p.mileage, y: p.price, self: p.self }))}
                 xFmt={(v) => `${compact(v)} km`}
                 yFmt={(v) => `${compact(v)}€`}
                 height={190}
               />
               <p className="mt-1 text-center text-xs text-text-muted">Cena (€) prema kilometraži · 🟠 ovaj auto</p>
             </>
-          ) : m === null ? (
+          ) : market === null ? (
             <p className="text-sm text-text-muted">Premalo sličnih oglasa za ove filtere (treba bar 5). Isključi neki filter.</p>
           ) : (
             <Spinner />
           )}
         </div>
         <div className="mt-3 flex items-center justify-between gap-2">
-          <button type="button" className="flex items-center gap-1 text-sm font-semibold text-accent-text" onClick={() => openMarket({ ...f, withPrice: false })}>
+          <button type="button" className="flex items-center gap-1 text-sm font-semibold text-accent-text" onClick={() => openMarket({ ...filters, withPrice: false })}>
             <BarChart3 size={15} aria-hidden /> Otvori u tržištu
           </button>
           {path && (
-            <button type="button" className="text-sm font-semibold text-text-muted" onClick={() => setF(defaults)}>
+            <button type="button" className="text-sm font-semibold text-text-muted" onClick={() => setFilters(defaults)}>
               Vrati podrazumevano
             </button>
           )}
@@ -143,12 +149,12 @@ function MarketPosition({ l }: { l: ListingDetailDTO }) {
       <FilterSheet
         open={sheetOpen}
         similar
-        value={f}
+        value={filters}
         defaults={defaults}
         homeCity={me?.homeCity ?? 'Beograd'}
         onClose={() => setSheetOpen(false)}
         onApply={(next) => {
-          setF(toSimilarFilters(next));
+          setFilters(toSimilarFilters(next));
           setSheetOpen(false);
         }}
       />
@@ -167,7 +173,7 @@ export function ListingScreen({ id }: { id: number }) {
   useEffect(() => {
     window.scrollTo({ top: 0 });
   }, [id]);
-  // The car's newest listing was shown instead of an old one: fix the address.
+  // Replace old links so Back doesn't revisit the superseded listing.
   useEffect(() => {
     if (l && l.id !== id) navigate(`/oglas/${l.id}`, { replace: true });
   }, [l, id]);
@@ -199,7 +205,7 @@ export function ListingScreen({ id }: { id: number }) {
   };
   const inCompare = compare.includes(l.id);
   const series = priceSeries(l);
-  const repost = l.reposts > 0 && l.vehicleSince !== null;
+  const repostAge = l.reposts > 0 && l.vehicleSince !== null ? days(Date.now() - l.vehicleSince) : null;
 
   return (
     <div className="pb-28">
@@ -218,9 +224,9 @@ export function ListingScreen({ id }: { id: number }) {
             <p className="mt-0.5 text-sm text-text-muted">
               {l.status === 'removed' ? `Skinut sa sajta ${ago(l.removedAt)} · ` : ''}Objavljen {l.publishedAt ? `${date(l.publishedAt)} (${ago(l.publishedAt)})` : 'nepoznato'}
             </p>
-            {repost && (
+            {repostAge !== null && (
               <p className="mt-2 rounded-xl bg-warn-tint px-3 py-2 text-sm font-semibold text-warn-text">
-                🔁 Ovaj auto je oglašen {l.reposts + 1}. put. Prvi put viđen pre {days(Date.now() - l.vehicleSince!)} {plural(days(Date.now() - l.vehicleSince!), 'dan', 'dana', 'dana')}
+                🔁 Ovaj auto je oglašen {l.reposts + 1}. put. Prvi put viđen pre {repostAge} {plural(repostAge, 'dan', 'dana', 'dana')}
                 {l.firstPrice !== null ? `, tada za ${formatPrice(l.firstPrice, l.currency)}` : ''}.
               </p>
             )}
@@ -278,7 +284,7 @@ export function ListingScreen({ id }: { id: number }) {
             </div>
           )}
 
-          {l.market && l.price !== null && <MarketPosition key={l.id} l={l} />}
+          {l.market && l.price !== null && <MarketPosition key={l.id} listing={l} />}
 
           {series.length >= 3 && (
             <Section title="Kretanje cene">

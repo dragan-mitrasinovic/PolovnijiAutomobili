@@ -1,5 +1,5 @@
 import { MapPin, Repeat2, Star } from 'lucide-react';
-import { formatPrice, percentChange, shortGearbox } from '../../../shared/format';
+import { formatKm, formatPrice, percentChange, shortGearbox } from '../../../shared/format';
 import type { ListingCard as Card } from '../../../shared/types';
 import { Link } from '../lib/router';
 import { ago, days } from '../lib/time';
@@ -25,10 +25,9 @@ export function PriceBlock({ card, big = false }: { card: Pick<Card, 'price' | '
   );
 }
 
-/** One car in a list: photo, price (with its change since first seen), key specs, place and age. */
 export function ListingCard({ card, onFavorite, extra }: { card: Card; onFavorite?: (card: Card) => void; extra?: React.ReactNode }) {
   const repostDays = card.reposts > 0 && card.vehicleSince ? days((card.publishedAt ?? 0) - card.vehicleSince) : null;
-  const spec = [card.year ? `${card.year}.` : null, card.mileage !== null ? `${card.mileage.toLocaleString('sr-Latn-RS')} km` : null, card.fuel, card.powerHp ? `${card.powerHp} KS` : null, shortGearbox(card.gearbox)]
+  const spec = [card.year ? `${card.year}.` : null, formatKm(card.mileage), card.fuel, card.powerHp ? `${card.powerHp} KS` : null, shortGearbox(card.gearbox)]
     .filter(Boolean)
     .join(' · ');
   return (
