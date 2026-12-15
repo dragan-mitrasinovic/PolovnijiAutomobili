@@ -16,7 +16,6 @@ describe('normalize', () => {
     expect(d.lat).not.toBeNull(); // a Belgrade suburb, from GeoNames
     expect(fromSummary(rawSummary({ price: 0 }))!.price).toBeNull();
     expect(fromSummary({ id: 'x' })).toBeNull();
-    // The trade note search results add to the title isn't in the detail page's title.
     expect(fromSummary(rawSummary({ title: 'Škoda Roomster 1.6tdi (može zamena)' }))!.title).toBe('Škoda Roomster 1.6tdi');
   });
 
@@ -71,7 +70,6 @@ describe('ingest', () => {
     const raw = rawSummary({ id: '31000100' });
     expect(t.ingest.upsertSummary(fromSummary(raw)!, 'sweep')).toBe(true);
     t.now.t += DAY;
-    // A bump: only updatedAt/searchLiftedAt move.
     expect(t.ingest.upsertSummary(fromSummary({ ...raw, updatedAt: '2026-11-29 12:00:00' })!, 'sweep')).toBe(false);
     expect(t.heard.prices).toEqual([]);
     t.ingest.upsertSummary(fromSummary({ ...raw, price: 8500 })!, 'sweep');
@@ -79,7 +77,6 @@ describe('ingest', () => {
     const row = t.ingest.listing(31000100)!;
     expect(row).toMatchObject({ price: 8500, first_price: 9000, status: 'active' });
     expect(t.store.all('SELECT kind, old_value, new_value FROM listing_events')).toEqual([{ kind: 'price', old_value: 9000, new_value: 8500 }]);
-    // Sweep cars before the first full sweep are just the baseline: no "new" news.
     expect(t.heard.fresh).toEqual([]);
   });
 
@@ -102,7 +99,6 @@ describe('ingest', () => {
     expect(t.ingest.listing(31000300)).toMatchObject({ status: 'removed', removed_at: T0 });
     t.ingest.upsertSummary(fromSummary(rawSummary({ id: '31000300' }))!, 'sweep');
     expect(t.ingest.listing(31000300)).toMatchObject({ status: 'active', removed_at: null });
-    // A detail page that says it's no longer active removes it.
     t.ingest.applyDetail(fromDetail(rawDetail({ id: 31000300, status: 'inactive' }))!, 'details');
     expect(t.ingest.listing(31000300)!.status).toBe('removed');
   });
@@ -147,7 +143,6 @@ describe('ingest', () => {
     t.now.t += 5 * DAY;
     t.ingest.applyDetail(fromDetail(rawDetail({ id: 31000501, ...noVin, mileage: 150_400, publishDate: '2026-12-03 12:00:00' }))!, 'probe');
     expect(t.ingest.listing(31000501)!.repost_of).toBe(31000500);
-    // Same model, very different mileage: another car.
     t.ingest.applyDetail(fromDetail(rawDetail({ id: 31000502, ...noVin, mileage: 90_000, publishDate: '2026-12-03 12:00:00' }))!, 'probe');
     expect(t.ingest.listing(31000502)!.repost_of).toBeNull();
   });

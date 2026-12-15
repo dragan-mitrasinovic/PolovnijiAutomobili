@@ -1,7 +1,7 @@
 import type { SQLInputValue } from 'node:sqlite';
-import { placeCoords } from '../places';
 import { DAY } from '../../shared/time';
 import type { Store } from '../db';
+import { placeCoords } from '../places';
 import type { Detail, Summary } from './normalize';
 
 export interface ListingRow {
@@ -64,78 +64,64 @@ export interface ListingRow {
 
 export type Source = 'probe' | 'sweep' | 'sitemap' | 'details';
 
-/** What the alert engine hears about. */
 export interface IngestListener {
-  /** A new car (or a repost) that saved searches should look at; may be called again for the same listing. */
+  /** May fire more than once for the same listing. */
   fresh(listing: ListingRow): void;
   priceChanged(listing: ListingRow, eventId: number, oldPrice: number | null, newPrice: number | null): void;
   removed(listing: ListingRow, eventId: number): void;
 }
 
-/** How recently a car must have been published to count as new (and alert). */
 export const FRESH_MS = 2 * DAY;
-/** A car posted again within this long after its old listing disappeared counts as a repost. */
 export const REPOST_WINDOW_MS = 60 * DAY;
 
+type Columns<T> = Partial<Record<keyof ListingRow, (listing: T) => SQLInputValue>>;
+
+const LISTING_COLUMNS = {
+  brand: (car) => car.brand,
+  model: (car) => car.model,
+  title: (car) => car.title,
+  year: (car) => car.year,
+  price: (car) => car.price,
+  currency: (car) => car.currency,
+  mileage: (car) => car.mileage,
+  fuel: (car) => car.fuel,
+  gearbox: (car) => car.gearbox,
+  chassis: (car) => car.chassis,
+  power_kw: (car) => car.powerKw,
+  power_hp: (car) => car.powerHp,
+  engine_cc: (car) => car.engineCc,
+  doors: (car) => car.doors,
+  seats: (car) => car.seats,
+  seller_type: (car) => car.sellerType,
+  pa_updated_at: (car) => car.paUpdatedAt,
+} satisfies Columns<Summary | Detail>;
+
 const SUMMARY_COLUMNS = {
-  brand: (s: Summary) => s.brand,
-  model: (s: Summary) => s.model,
-  title: (s: Summary) => s.title,
-  year: (s: Summary) => s.year,
-  price: (s: Summary) => s.price,
-  currency: (s: Summary) => s.currency,
-  mileage: (s: Summary) => s.mileage,
-  fuel: (s: Summary) => s.fuel,
-  gearbox: (s: Summary) => s.gearbox,
-  chassis: (s: Summary) => s.chassis,
-  power_kw: (s: Summary) => s.powerKw,
-  power_hp: (s: Summary) => s.powerHp,
-  engine_cc: (s: Summary) => s.engineCc,
-  doors: (s: Summary) => s.doors,
-  seats: (s: Summary) => s.seats,
-  seller_type: (s: Summary) => s.sellerType,
-  images_count: (s: Summary) => s.imagesCount,
-  pa_updated_at: (s: Summary) => s.paUpdatedAt,
-} satisfies Record<string, (s: Summary) => SQLInputValue>;
+  ...LISTING_COLUMNS,
+  images_count: (summary) => summary.imagesCount,
+} satisfies Columns<Summary>;
 
 const DETAIL_COLUMNS = {
-  brand: (d: Detail) => d.brand,
-  model: (d: Detail) => d.model,
-  title: (d: Detail) => d.title,
-  year: (d: Detail) => d.year,
-  price: (d: Detail) => d.price,
-  currency: (d: Detail) => d.currency,
-  mileage: (d: Detail) => d.mileage,
-  fuel: (d: Detail) => d.fuel,
-  gearbox: (d: Detail) => d.gearbox,
-  chassis: (d: Detail) => d.chassis,
-  power_kw: (d: Detail) => d.powerKw,
-  power_hp: (d: Detail) => d.powerHp,
-  engine_cc: (d: Detail) => d.engineCc,
-  doors: (d: Detail) => d.doors,
-  seats: (d: Detail) => d.seats,
-  drive: (d: Detail) => d.drive,
-  emission: (d: Detail) => d.emission,
-  color: (d: Detail) => d.color,
-  damaged: (d: Detail) => d.damaged,
-  origin: (d: Detail) => d.origin,
-  registration: (d: Detail) => d.registration,
-  registered_until: (d: Detail) => d.registeredUntil,
-  conditions: (d: Detail) => JSON.stringify(d.conditions),
-  seller_type: (d: Detail) => d.sellerType,
-  vin: (d: Detail) => d.vin,
-  image: (d: Detail) => d.images[0] ?? null,
-  images: (d: Detail) => JSON.stringify(d.images),
-  images_count: (d: Detail) => d.images.length,
-  description: (d: Detail) => d.description,
-  equipment: (d: Detail) => JSON.stringify(d.equipment),
-  safety: (d: Detail) => JSON.stringify(d.safety),
-  extra: (d: Detail) => JSON.stringify(d.extra),
-  published_at: (d: Detail) => d.publishedAt,
-  pa_updated_at: (d: Detail) => d.paUpdatedAt,
-} satisfies Record<string, (d: Detail) => SQLInputValue>;
+  ...LISTING_COLUMNS,
+  drive: (car) => car.drive,
+  emission: (car) => car.emission,
+  color: (car) => car.color,
+  damaged: (car) => car.damaged,
+  origin: (car) => car.origin,
+  registration: (car) => car.registration,
+  registered_until: (car) => car.registeredUntil,
+  conditions: (car) => JSON.stringify(car.conditions),
+  vin: (car) => car.vin,
+  image: (car) => car.images[0] ?? null,
+  images: (car) => JSON.stringify(car.images),
+  images_count: (car) => car.images.length,
+  description: (car) => car.description,
+  equipment: (car) => JSON.stringify(car.equipment),
+  safety: (car) => JSON.stringify(car.safety),
+  extra: (car) => JSON.stringify(car.extra),
+  published_at: (car) => car.publishedAt,
+} satisfies Columns<Detail>;
 
-/** Turns what the collector sees into listings, their history (price changes, removals, reposts) and alerts. */
 export class Ingest {
   constructor(
     private readonly store: Store,
@@ -143,7 +129,6 @@ export class Ingest {
     private readonly listener: IngestListener,
   ) {}
 
-  /** Set once the first full sweep is done: from then on, cars found by sweeps can be new too. */
   get baselineDone(): boolean {
     return this.store.kvGet<number>('collector.baselineAt') !== null;
   }
@@ -152,13 +137,13 @@ export class Ingest {
     return this.store.get<ListingRow>('SELECT * FROM listings WHERE id = ?', id);
   }
 
-  /** Whether the car was published recently enough to be news. Sweeps before the baseline only fill the database. */
+  // The initial sweep populates the database without sending new-car alerts.
   isFresh(row: ListingRow): boolean {
     const published = row.published_at ?? row.first_seen_at;
     return published >= this.clock() - FRESH_MS && (row.source !== 'sweep' || this.baselineDone);
   }
 
-  /** From a search result. Returns whether the listing was new to the database. */
+  /** True only on insert. */
   upsertSummary(s: Summary, source: Source): boolean {
     const now = this.clock();
     const before = this.listing(s.id);
@@ -213,7 +198,6 @@ export class Ingest {
     return false;
   }
 
-  /** From a listing's detail page. A listing PA no longer shows as active is removed. */
   applyDetail(d: Detail, source: Source): ListingRow {
     const now = this.clock();
     const before = this.listing(d.id);
@@ -264,17 +248,15 @@ export class Ingest {
     return row;
   }
 
-  /** Gone from PA (sold, expired or deleted), now or as of `at` (when the sweep first missed it). */
   markRemoved(id: number, at = this.clock()): ListingRow | undefined {
-    const now = at;
     const result = this.store.transaction(() => {
       const { changes } = this.store.run(
         "UPDATE listings SET status = 'removed', removed_at = ?, check_removed = 0, details_stale = 0 WHERE id = ? AND status = 'active'",
-        now,
+        at,
         id,
       );
       if (!changes) return null;
-      const eventId = this.event(id, now, 'removed', null, null);
+      const eventId = this.event(id, at, 'removed', null, null);
       return { row: this.listing(id)!, eventId };
     });
     if (!result) {
@@ -285,7 +267,6 @@ export class Ingest {
     return result.row;
   }
 
-  /** Records price changes and reactivation after any update; returns the fresh row. */
   private afterUpdate(before: ListingRow, goingAway = false): ListingRow {
     const now = this.clock();
     const after = this.listing(before.id)!;
@@ -304,18 +285,13 @@ export class Ingest {
 
   private pending: (() => void)[] = [];
 
-  /** Price-change alerts go out after the transaction that recorded them has committed. */
+  // Send price alerts only after their transaction commits.
   private flush(): void {
     const calls = this.pending;
     this.pending = [];
     for (const call of calls) call();
   }
 
-  /**
-   * Links a newly seen listing to an earlier listing of the same car: the same VIN, or (without a VIN) the same
-   * brand, model, year, engine, seller kind/dealer and city with nearly the same mileage, removed within the last
-   * 60 days.
-   */
   private linkRepost(row: ListingRow): ListingRow | null {
     const prev = this.findPrevious(row);
     if (!prev) return null;
@@ -331,8 +307,7 @@ export class Ingest {
         row.id,
       );
       this.store.run('UPDATE listings SET superseded = 1 WHERE vehicle_id = ? AND id <> ?', prev.vehicle_id, row.id);
-      // The listing joins an existing car: what people attached to it while it looked like a car of its own (it can
-      // be favorited, noted or hidden before its details reveal the repost) moves to that car.
+      // People may have saved the new listing before its details revealed the repost.
       const from = row.id;
       const to = prev.vehicle_id;
       this.store.run(
@@ -401,7 +376,6 @@ export class Ingest {
     ).id;
   }
 
-  /** Keywords search the title, model, description, equipment and condition tags. */
   private indexText(id: number): void {
     const r = this.store.get<{ title: string; model: string; description: string | null; equipment: string; safety: string; conditions: string }>(
       'SELECT title, model, description, equipment, safety, conditions FROM listings WHERE id = ?',

@@ -1,9 +1,9 @@
-import { placeCoords } from '../places';
 import { redactContacts } from '../../shared/text';
 import { localToEpoch, parsePaDate } from '../../shared/time';
+import { placeCoords } from '../places';
+import type { Raw } from './pa';
 
-/** Listing fields known from a search result (PA's summary of a listing). */
-export interface Summary {
+interface ListingFields {
   id: number;
   brand: string;
   model: string;
@@ -20,36 +20,22 @@ export interface Summary {
   engineCc: number | null;
   doors: string | null;
   seats: string | null;
+}
+
+export interface Summary extends ListingFields {
   city: string | null;
   lat: number | null;
   lon: number | null;
   sellerType: 'dealer' | 'private';
-  /** Business name, for dealers only: private sellers' names are never kept. */
+  /** Never store private sellers' names. */
   dealerName: string | null;
   image: string | null;
   imagesCount: number;
   paUpdatedAt: number | null;
 }
 
-/** Everything from a listing's detail page (minus the seller). */
-export interface Detail {
-  id: number;
+export interface Detail extends ListingFields {
   status: string;
-  brand: string;
-  model: string;
-  title: string;
-  year: number | null;
-  price: number | null;
-  currency: string;
-  mileage: number | null;
-  fuel: string | null;
-  gearbox: string | null;
-  chassis: string | null;
-  powerKw: number | null;
-  powerHp: number | null;
-  engineCc: number | null;
-  doors: string | null;
-  seats: string | null;
   drive: string | null;
   emission: number | null;
   color: string | null;
@@ -59,7 +45,7 @@ export interface Detail {
   registeredUntil: number | null;
   conditions: string[];
   sellerType: 'dealer' | 'private';
-  /** Only for private sellers (dealers' listings carry their city in search results). */
+  /** Dealer locations come from search results, not owner profiles. */
   ownerCity: string | null;
   vin: string | null;
   images: string[];
@@ -70,8 +56,6 @@ export interface Detail {
   publishedAt: number | null;
   paUpdatedAt: number | null;
 }
-
-type Raw = Record<string, unknown>;
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 function int(v: unknown): number | null {
@@ -84,19 +68,17 @@ const positive = (v: unknown) => {
 };
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.map(str).filter((s): s is string => s !== null) : []);
 
-/** Photo URLs without a size suffix; `photoUrl` adds the size wanted. */
 export function photoBase(url: unknown): string | null {
   const s = str(url);
   return s ? s.replace(/-\d+x\d+(?:-[a-z]+)?(\.\w+)$/, '$1') : null;
 }
 
-/** "Euro 6" → 6 */
 export function emissionClass(v: unknown): number | null {
   const m = /euro\s*(\d)/i.exec(str(v) ?? '');
   return m ? Number(m[1]) : null;
 }
 
-/** "11.2026." (registered until November 2026, i.e. through its last day) → end of that month; "Nije registrovan" → null. */
+// Registration covers the entire month in Belgrade time.
 export function registeredUntil(v: unknown): number | null {
   const m = /^(\d{1,2})\.(\d{4})/.exec(str(v) ?? '');
   if (!m) return null;
@@ -108,7 +90,7 @@ export function registeredUntil(v: unknown): number | null {
 
 const VIN_RE = /^[A-HJ-NPR-Z0-9]{17}$/;
 
-/** A plausible 17-character VIN, or null (placeholders like "00000000000000000" don't count). */
+// Repeated-character placeholders must not link unrelated cars as reposts.
 export function cleanVin(v: unknown): string | null {
   const s = str(v)?.toUpperCase().replace(/[\s-]/g, '');
   if (!s || !VIN_RE.test(s) || new Set(s).size < 5) return null;
@@ -120,15 +102,10 @@ function location(city: string | null) {
   return { city, lat: c?.lat ?? null, lon: c?.lon ?? null };
 }
 
-/** Search results add this to the title of a car offered for trade; its detail page doesn't. */
-const TRADE_SUFFIX = /\s*\(može zamena\)\s*$/i;
-
-export function fromSummary(raw: Raw): Summary | null {
+function listingFields(raw: Raw, title: string | null): ListingFields | null {
   const id = positive(raw.id);
   const brand = str(raw.brand);
-  const title = str(str(raw.title)?.replace(TRADE_SUFFIX, '')) ?? str(raw.linkFormTitle);
   if (!id || !brand || !title) return null;
-  const dealer = raw.dealer !== null && raw.dealer !== undefined && raw.dealer !== false && raw.dealer !== 0;
   return {
     id,
     brand,
@@ -146,6 +123,19 @@ export function fromSummary(raw: Raw): Summary | null {
     engineCc: positive(raw.engineVolume),
     doors: str(raw.doors),
     seats: str(raw.seats),
+  };
+}
+
+// Only search results append this suffix. Keep titles stable across detail refreshes.
+const TRADE_SUFFIX = /\s*\(može zamena\)\s*$/i;
+
+export function fromSummary(raw: Raw): Summary | null {
+  const title = str(str(raw.title)?.replace(TRADE_SUFFIX, '')) ?? str(raw.linkFormTitle);
+  const listing = listingFields(raw, title);
+  if (!listing) return null;
+  const dealer = raw.dealer !== null && raw.dealer !== undefined && raw.dealer !== false && raw.dealer !== 0;
+  return {
+    ...listing,
     ...location(str(raw.city)),
     sellerType: dealer ? 'dealer' : 'private',
     dealerName: dealer ? str(raw.sellerName) : null,
@@ -155,8 +145,7 @@ export function fromSummary(raw: Raw): Summary | null {
   };
 }
 
-/** Detail fields shown as extra specs, with their Serbian labels. */
-const EXTRA_FIELDS: Record<string, string> = {
+export const EXTRA_FIELDS: Record<string, string> = {
   mark: 'Varijanta',
   wheelSide: 'Volan',
   airCondition: 'Klima',
@@ -171,10 +160,8 @@ const EXTRA_FIELDS: Record<string, string> = {
 };
 
 export function fromDetail(raw: Raw): Detail | null {
-  const id = positive(raw.id);
-  const brand = str(raw.brand);
-  const title = str(raw.title);
-  if (!id || !brand || !title) return null;
+  const listing = listingFields(raw, str(raw.title));
+  if (!listing) return null;
   const owner = (raw.owner && typeof raw.owner === 'object' ? raw.owner : {}) as Raw;
   const dealer = strings(owner.roles).includes('ROLE_DEALER');
   const images = Array.isArray(raw.images)
@@ -191,23 +178,8 @@ export function fromDetail(raw: Raw): Detail | null {
   }
   const description = str(raw.description);
   return {
-    id,
+    ...listing,
     status: str(raw.status) ?? 'active',
-    brand,
-    model: str(raw.model) ?? '',
-    title,
-    year: positive(raw.year),
-    price: positive(raw.price),
-    currency: str(raw.priceCurrency) ?? '€',
-    mileage: int(raw.mileage),
-    fuel: str(raw.fuel),
-    gearbox: str(raw.gearBox),
-    chassis: str(raw.chassis),
-    powerKw: positive(raw.power),
-    powerHp: positive(raw.horsePower),
-    engineCc: positive(raw.engineVolume),
-    doors: str(raw.doors),
-    seats: str(raw.seats),
     drive: str(raw.drive),
     emission: emissionClass(raw.emissionClass),
     color: str(raw.color),
@@ -228,5 +200,3 @@ export function fromDetail(raw: Raw): Detail | null {
     paUpdatedAt: parsePaDate(raw.renewDate),
   };
 }
-
-export { EXTRA_FIELDS };
