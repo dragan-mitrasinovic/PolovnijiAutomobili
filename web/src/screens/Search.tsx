@@ -3,41 +3,38 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type Filters, SORTS, type Sort, activeFilterCount, filterParts, normalizeFilters } from '../../../shared/filters';
 import { formatInt, plural } from '../../../shared/format';
-import type { ListingCard as Card, SavedSearchDTO, SearchResultDTO } from '../../../shared/types';
+import type { SavedSearchDTO, SearchResultDTO } from '../../../shared/types';
 import { FilterPanel, FilterSheet } from '../components/FilterSheet';
 import { ListingCard } from '../components/ListingCard';
+import { Logo } from '../components/Logo';
 import { SaveSearchSheet } from '../components/SaveSearchSheet';
 import { Sheet } from '../components/Sheet';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { Empty, ErrorBox, Spinner } from '../components/ui';
-import { setFavorite } from '../lib/actions';
-import { ApiFailure, api, get } from '../lib/api';
+import { ApiFailure, api } from '../lib/api';
 import { invalidate } from '../lib/data';
 import { searchesChanged } from '../lib/feed';
+import { useListingPages } from '../lib/listingPages';
 import { useWide } from '../lib/media';
 import { navigate } from '../lib/router';
 import { editState, endEdit, freshState, meState, openMarket, searchState } from '../lib/state';
 import { useStore } from '../lib/store';
 import { toast } from '../lib/toast';
-import { Logo } from '../components/Logo';
-
-const PAGE = 30;
 
 export function SearchScreen({ active }: { active: boolean }) {
   const { filters, sort } = useStore(searchState);
   const me = useStore(meState);
   const fresh = useStore(freshState);
-  const [items, setItems] = useState<Card[]>([]);
-  const [total, setTotal] = useState<number | null>(null);
-  const [unknown, setUnknown] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const path = `/api/listings?f=${encodeURIComponent(JSON.stringify(filters))}&sort=${sort}`;
+  const { page, loading, error, clear, reload, toggleFavorite, sentinel } = useListingPages<SearchResultDTO>(
+    active,
+    path,
+    'Pretraga nije uspela.',
+  );
+  const { items = [], total = null, unknownLocation = 0 } = page ?? {};
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
-  const [gen, setGen] = useState(0);
-  const sentinel = useRef<HTMLDivElement>(null);
-  const loadingRef = useRef(false);
   const wide = useWide();
   const header = useRef<HTMLElement>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
@@ -53,62 +50,13 @@ export function SearchScreen({ active }: { active: boolean }) {
 
   const applyFilters = useCallback((f: Filters) => searchState.set((s) => ({ ...s, filters: f })), []);
 
-  const query = `f=${encodeURIComponent(JSON.stringify(filters))}&sort=${sort}`;
-
-  /** Each load gets a number; only the latest one may touch the list (a slow answer for old filters is dropped). */
-  const latest = useRef(0);
-  const loadPage = useCallback(
-    async (offset: number) => {
-      // Paging waits for the page in flight; a new query (offset 0) replaces whatever is in flight.
-      if (offset > 0 && loadingRef.current) return;
-      const id = ++latest.current;
-      loadingRef.current = true;
-      setLoading(true);
-      try {
-        const r = await get<SearchResultDTO>(`/api/listings?${query}&offset=${offset}&limit=${PAGE}`);
-        if (id !== latest.current) return;
-        setItems((prev) => (offset === 0 ? r.items : [...prev, ...r.items.filter((c) => !prev.some((p) => p.id === c.id))]));
-        setTotal(r.total);
-        setUnknown(r.unknownLocation);
-        setError(null);
-      } catch (err) {
-        if (id === latest.current) setError(err instanceof ApiFailure ? err.message : 'Pretraga nije uspela.');
-      } finally {
-        if (id === latest.current) {
-          loadingRef.current = false;
-          setLoading(false);
-        }
-      }
-    },
-    [query],
-  );
-
-  // New filters, sort or a refresh: start over from the top.
-  useEffect(() => {
-    setItems([]);
-    setTotal(null);
+  const refresh = useCallback(() => {
+    clear();
     freshState.set(0);
-    void loadPage(0);
+    void reload();
     window.scrollTo({ top: 0 });
-  }, [loadPage, gen]);
-
-  useEffect(() => {
-    const el = sentinel.current;
-    if (!el || !active) return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting && total !== null && items.length < total && !loadingRef.current) void loadPage(items.length);
-      },
-      { rootMargin: '600px' },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [items.length, total, loadPage, active]);
-
-  const toggleFavorite = async (card: Card) => {
-    const on = await setFavorite(card.id, !card.favorite);
-    setItems((prev) => prev.map((c) => (c.vehicleId === card.vehicleId ? { ...c, favorite: on } : c)));
-  };
+  }, [clear, reload]);
+  useEffect(refresh, [refresh]);
 
   const parts = filterParts(filters);
   const count = activeFilterCount(filters);
@@ -203,7 +151,7 @@ export function SearchScreen({ active }: { active: boolean }) {
                 initial={{ opacity: 0, y: -10 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                onClick={() => setGen((g) => g + 1)}
+                onClick={refresh}
                 className="btn-primary sticky top-[calc(env(safe-area-inset-top)+7.5rem)] z-20 mx-auto mb-3 flex rounded-full px-4 py-2 text-sm shadow-lg"
               >
                 ↑ {fresh} {plural(fresh, 'nov oglas', 'nova oglasa', 'novih oglasa')} · osveži
@@ -218,7 +166,7 @@ export function SearchScreen({ active }: { active: boolean }) {
               <BarChart3 size={15} aria-hidden /> Analiziraj tržište
             </button>
           </div>
-          {error && <ErrorBox message={error} onRetry={() => setGen((g) => g + 1)} />}
+          {error && <ErrorBox message={error} onRetry={refresh} />}
           <div className="space-y-2.5 lg:grid lg:grid-cols-2 lg:gap-2.5 lg:space-y-0">
             {items.map((c) => (
               <ListingCard key={c.id} card={c} onFavorite={toggleFavorite} />
@@ -229,9 +177,9 @@ export function SearchScreen({ active }: { active: boolean }) {
               Proširi kriterijume pretrage ili je sačuvaj kao alarm: javićemo ti kada se pojavi odgovarajući oglas.
             </Empty>
           )}
-          {unknown > 0 && total !== null && items.length >= total && (
+          {unknownLocation > 0 && total !== null && items.length >= total && (
             <p className="mt-4 text-center text-xs text-text-muted">
-              + {formatInt(unknown)} {plural(unknown, 'oglas', 'oglasa', 'oglasa')} bez poznate lokacije nije uračunato u udaljenost.
+              + {formatInt(unknownLocation)} {plural(unknownLocation, 'oglas', 'oglasa', 'oglasa')} bez poznate lokacije nije uračunato u udaljenost.
             </p>
           )}
           {loading && <Spinner />}

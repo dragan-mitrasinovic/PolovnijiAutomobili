@@ -2,125 +2,67 @@ import { SlidersHorizontal } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatInt, plural } from '../../../shared/format';
-import type { FeedCard, FeedDTO, ListingCard as Card, SavedSearchDTO } from '../../../shared/types';
+import type { FeedCard, FeedDTO, SavedSearchDTO } from '../../../shared/types';
 import { ListingCard } from '../components/ListingCard';
 import { Sheet } from '../components/Sheet';
 import { Empty, ErrorBox, PageHeader, Spinner, Toggle } from '../components/ui';
-import { setFavorite } from '../lib/actions';
-import { ApiFailure, api, get } from '../lib/api';
+import { api, get } from '../lib/api';
 import { invalidate } from '../lib/data';
 import { feedSearchesState, feedUnseenState, searchesChanged } from '../lib/feed';
+import { useListingPages } from '../lib/listingPages';
 import { Link, forgetScroll } from '../lib/router';
 import { useStore } from '../lib/store';
 import { toast } from '../lib/toast';
 
-const PAGE = 30;
-
-type Meta = Omit<FeedDTO, 'items'>;
-
-/**
- * New cars from the person's saved searches (all of them unless left out), newest published first. Opening it marks
- * everything as seen; what turned up since the previous visit is marked, with a line above the first car already seen.
- */
 export function FeedScreen({ active }: { active: boolean }) {
   const unseen = useStore(feedUnseenState);
-  const [items, setItems] = useState<FeedCard[]>([]);
-  const [meta, setMeta] = useState<Meta | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { page: feed, loading, error, reload, toggleFavorite, sentinel } = useListingPages<FeedDTO>(
+    active,
+    '/api/feed',
+    'Feed nije mogao da se učita.',
+  );
+  const items = feed?.items ?? [];
+  const [seenAt, setSeenAt] = useState<number | null>(null);
   const [settings, setSettings] = useState(false);
-  const sentinel = useRef<HTMLDivElement>(null);
-  const loadingRef = useRef(false);
-  const latest = useRef(0);
-  /** The saved searches' version the list was loaded with (see searchesChanged). */
-  const searchesAt = useRef(-1);
+  const loadedSearchVersion = useRef<number | null>(null);
 
-  const load = useCallback(async (offset: number) => {
-    if (offset > 0 && loadingRef.current) return;
-    const id = ++latest.current;
-    loadingRef.current = true;
-    setLoading(true);
-    try {
-      const r = await get<FeedDTO>(`/api/feed?offset=${offset}&limit=${PAGE}`);
-      if (id !== latest.current) return;
-      const { items: page, ...rest } = r;
-      if (offset === 0) {
-        searchesAt.current = feedSearchesState.get();
-        setItems(page);
-        // What counts as new stays as it was when the list was loaded, while the visit is marked right away.
-        setMeta(rest);
-        feedUnseenState.set(0);
-        void api('POST', '/api/feed/seen', {}).catch(() => {});
-      } else {
-        setItems((prev) => [...prev, ...page.filter((c) => !prev.some((p) => p.id === c.id))]);
-        setMeta((m) => (m ? { ...rest, seenAt: m.seenAt } : rest));
-      }
-      setError(null);
-    } catch (err) {
-      if (id === latest.current) setError(err instanceof ApiFailure ? err.message : 'Feed nije mogao da se učita.');
-    } finally {
-      if (id === latest.current) {
-        loadingRef.current = false;
-        setLoading(false);
-      }
-    }
-  }, []);
-
-  const reload = useCallback(() => {
+  const refresh = useCallback(async () => {
     forgetScroll('/feed');
     window.scrollTo({ top: 0 });
-    void load(0);
-  }, [load]);
+    const first = await reload();
+    if (!first) return;
+    loadedSearchVersion.current = feedSearchesState.get();
+    // Later pages report this visit, but "new" is relative to the previous one.
+    setSeenAt(first.seenAt);
+    feedUnseenState.set(0);
+    void api('POST', '/api/feed/seen', {}).catch(() => {});
+  }, [reload]);
 
-  // Opened: the first time, or with new cars since it was last looked at, it starts over from the top. Coming back
-  // from a car with nothing new keeps the list and the place in it.
-  const loaded = meta !== null;
   useEffect(() => {
     if (!active) return;
-    if (!loaded || feedUnseenState.get() > 0 || searchesAt.current !== feedSearchesState.get()) reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
+    if (feedUnseenState.get() > 0 || loadedSearchVersion.current !== feedSearchesState.get()) void refresh();
+  }, [active, refresh]);
 
-  useEffect(() => {
-    const el = sentinel.current;
-    if (!el || !active || !meta) return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting && items.length < meta.total && !loadingRef.current) void load(items.length);
-      },
-      { rootMargin: '600px' },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [items.length, meta, load, active]);
-
-  const toggleFavorite = async (card: Card) => {
-    const on = await setFavorite(card.id, !card.favorite);
-    setItems((prev) => prev.map((c) => (c.vehicleId === card.vehicleId ? { ...c, favorite: on } : c)));
-  };
-
-  const seenAt = meta?.seenAt ?? null;
-  // On the very first visit there's nothing to compare with, so nothing is marked new.
   const isNew = (c: FeedCard) => seenAt !== null && c.firstSeenAt > seenAt;
-  // The line goes above the first car already seen, once: a car found late can be new further down, marked on its own.
+  // A late discovery can be new even below the divider.
   const divider = items.findIndex((c) => !isNew(c));
 
   return (
     <div className="pb-28">
       <PageHeader title="Feed">
         <button type="button" className="chip" onClick={() => setSettings(true)} aria-label="Pretrage u feedu">
-          <SlidersHorizontal size={16} aria-hidden /> Pretrage{meta && meta.searchCount > 0 ? ` · ${meta.included}/${meta.searchCount}` : ''}
+          <SlidersHorizontal size={16} aria-hidden /> Pretrage{feed && feed.searchCount > 0 ? ` · ${feed.included}/${feed.searchCount}` : ''}
         </button>
       </PageHeader>
       <main className="mx-auto max-w-2xl px-4 pt-3">
         <AnimatePresence>
-          {active && loaded && unseen > 0 && (
+          {active && feed && unseen > 0 && (
             <motion.button
               type="button"
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0 }}
-              onClick={reload}
+              onClick={refresh}
               className="btn-primary sticky top-[calc(env(safe-area-inset-top)+4.25rem)] z-20 mx-auto mb-3 flex rounded-full px-4 py-2 text-sm shadow-lg"
             >
               ↑ {unseen} {plural(unseen, 'nov auto', 'nova auta', 'novih auta')} · osveži
@@ -128,10 +70,10 @@ export function FeedScreen({ active }: { active: boolean }) {
           )}
         </AnimatePresence>
         {error && !items.length ? (
-          <ErrorBox message={error} onRetry={reload} />
-        ) : !meta ? (
+          <ErrorBox message={error} onRetry={refresh} />
+        ) : !feed ? (
           <Spinner />
-        ) : meta.searchCount === 0 ? (
+        ) : feed.searchCount === 0 ? (
           <Empty emoji="📰" title="Feed se pravi od tvojih pretraga">
             Sačuvaj pretragu i ovde ćeš videti nove automobile iz svih svojih pretraga na jednom mestu.
             <span className="mt-4 block">
@@ -140,7 +82,7 @@ export function FeedScreen({ active }: { active: boolean }) {
               </Link>
             </span>
           </Empty>
-        ) : meta.included === 0 ? (
+        ) : feed.included === 0 ? (
           <Empty emoji="🙈" title="Sve pretrage su isključene iz feeda">
             <span className="mt-4 block">
               <button type="button" className="btn-primary" onClick={() => setSettings(true)}>
@@ -148,14 +90,14 @@ export function FeedScreen({ active }: { active: boolean }) {
               </button>
             </span>
           </Empty>
-        ) : meta.total === 0 ? (
+        ) : feed.total === 0 ? (
           <Empty emoji="🏁" title="Trenutno nema auta iz tvojih pretraga">
             Čim se pojavi auto iz tvojih pretraga, biće ovde.
           </Empty>
         ) : (
           <>
             <p className="mb-3 px-1 text-sm text-text-muted">
-              {formatInt(meta.total)} {plural(meta.total, 'auto', 'auta', 'auta')} na prodaju iz tvojih pretraga
+              {formatInt(feed.total)} {plural(feed.total, 'auto', 'auta', 'auta')} na prodaju iz tvojih pretraga
             </p>
             <div className="space-y-2.5">
               {items.map((c, i) => (
@@ -178,10 +120,10 @@ export function FeedScreen({ active }: { active: boolean }) {
                 </div>
               ))}
             </div>
-            {items.length >= meta.total && <p className="py-6 text-center text-sm text-text-muted">To je sve. 🏁</p>}
+            {items.length >= feed.total && <p className="py-6 text-center text-sm text-text-muted">To je sve. 🏁</p>}
           </>
         )}
-        {loading && meta !== null && <Spinner />}
+        {loading && feed !== null && <Spinner />}
         <div ref={sentinel} aria-hidden className="h-4" />
       </main>
       <FeedSettings
@@ -189,14 +131,13 @@ export function FeedScreen({ active }: { active: boolean }) {
         onClose={() => setSettings(false)}
         onChanged={() => {
           searchesChanged();
-          reload();
+          void refresh();
         }}
       />
     </div>
   );
 }
 
-/** Which saved searches are in the feed. Leaving one out doesn't touch its email alerts. */
 function FeedSettings({ open, onClose, onChanged }: { open: boolean; onClose: () => void; onChanged: () => void }) {
   const [list, setList] = useState<SavedSearchDTO[] | null>(null);
   useEffect(() => {
