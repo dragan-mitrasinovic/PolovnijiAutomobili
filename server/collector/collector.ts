@@ -3,16 +3,10 @@ import type { CollectorEventKind, JobRunDTO } from '../../shared/types';
 import type { Store } from '../db';
 import type { Ingest } from './ingest';
 import { fromDetail, fromSummary } from './normalize';
-import { type DetailResult, PaError, type SearchPage } from './pa';
+import { type PaClient, PaError } from './pa';
 import { ClosedError, PRIO, type Throttle } from './throttle';
 
-/** What the collector needs from the PA client (a fake in tests). */
-export interface Pa {
-  detail(id: number, prio: number, category?: 'car' | 'auto-part'): Promise<DetailResult>;
-  search(params: Record<string, string | number>, page: number, prio: number): Promise<SearchPage>;
-  latestCarSitemapIds(prio: number): Promise<number[]>;
-  readonly requestsToday: number;
-}
+export type Pa = Pick<PaClient, 'detail' | 'search' | 'latestCarSitemapIds'>;
 
 export interface WatchedListing {
   id: number;
@@ -24,20 +18,17 @@ export interface CollectorDeps {
   store: Store;
   ingest: Ingest;
   pa: Pa;
-  throttle: Throttle;
+  throttle: Pick<Throttle, 'pause' | 'close'>;
   clock: () => number;
   log: (...args: unknown[]) => void;
-  /** Active listings someone cares about right now (favorites, matches of saved searches with alerts). */
   watched: () => WatchedListing[];
-  /** Called when PA has refused us for a while ('blocked') and when it works again ('recovered'). */
   onAlarm?: (kind: 'blocked' | 'recovered', detail: string) => void;
-  /** The telemetry timeline: backoff, recovery, alarms, pauses, failed jobs. */
   event?: (kind: CollectorEventKind, detail: string) => void;
   probeIntervalMs: number;
 }
 
-export type JobName = 'probe' | 'sitemap' | 'watched' | 'sweep';
-export const JOB_NAMES: readonly JobName[] = ['probe', 'sitemap', 'watched', 'sweep'];
+export const JOB_NAMES = ['probe', 'sitemap', 'watched', 'sweep'] as const;
+export type JobName = (typeof JOB_NAMES)[number];
 
 /** PA serves at most 300 pages of 25; above this a partition is split further. */
 export const MAX_PARTITION = 7400;
@@ -69,6 +60,11 @@ export interface Health {
 
 const OK: Health = { state: 'ok', since: null, lastError: null, nextTryAt: null, failures: 0, alarmed: false };
 
+// A 500 can be specific to one listing and must not pause the whole queue.
+function isProviderFailure(error: PaError): boolean {
+  return error.blocked || error.status === null || error.status >= 502;
+}
+
 /** Splits a year range in two for PA's 7,500-result cap. */
 export function splitYears(from: number, to: number): [[number, number], [number, number]] {
   const mid = Math.floor((from + to) / 2);
@@ -93,7 +89,6 @@ export class Collector {
   private readonly timers: ReturnType<typeof setTimeout>[] = [];
   private health: Health;
   private wake: (() => void) | null = null;
-  /** The PA client, with each call retried through the backoff. */
   private readonly pa: Pa;
 
   constructor(private readonly d: CollectorDeps) {
@@ -103,9 +98,6 @@ export class Collector {
       detail: (id, prio, category) => this.call(() => pa.detail(id, prio, category)),
       search: (params, page, prio) => this.call(() => pa.search(params, page, prio)),
       latestCarSitemapIds: (prio) => this.call(() => pa.latestCarSitemapIds(prio)),
-      get requestsToday() {
-        return pa.requestsToday;
-      },
     };
   }
 
@@ -197,10 +189,6 @@ export class Collector {
     }
   }
 
-  /**
-   * Tracks PA's health: a refusal or network error pauses all requests for a while (1 min, doubling up to 30 min) and
-   * the call is retried after the pause, up to 4 times.
-   */
   private async call<T>(fn: () => Promise<T>): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try {
@@ -208,10 +196,7 @@ export class Collector {
         this.succeeded();
         return out;
       } catch (err) {
-        if (!(err instanceof PaError)) throw err;
-        // A refusal, a network error or a gateway error is about PA as a whole: back off. Anything else (a 500 or an
-        // odd answer for one listing) is about that request only.
-        if (!(err.blocked || err.status === null || err.status >= 502)) throw err;
+        if (!(err instanceof PaError) || !isProviderFailure(err)) throw err;
         this.failed(err);
         if (attempt >= 4 || this.stopped) throw err;
       }
@@ -600,11 +585,10 @@ export class Collector {
         this.failures.delete(task.id);
       } catch (err) {
         if (err instanceof ClosedError) return;
-        // When PA as a whole refuses us, the backoff is already on; a listing of its own that keeps failing is parked.
-        if (err instanceof PaError && (err.blocked || err.status === null || err.status >= 502)) continue;
-        const n = (this.failures.get(task.id) ?? 0) + 1;
-        this.failures.set(task.id, n);
-        if (!(err instanceof PaError) || n >= 3) {
+        if (err instanceof PaError && isProviderFailure(err)) continue;
+        const attempts = (this.failures.get(task.id) ?? 0) + 1;
+        this.failures.set(task.id, attempts);
+        if (!(err instanceof PaError) || attempts >= 3) {
           this.d.log('details failed for', task.id, err instanceof Error ? err.message : err);
           this.park(task.id);
         }

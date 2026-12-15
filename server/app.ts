@@ -40,7 +40,7 @@ import type {
 } from '../shared/types';
 import type { Alerts } from './alerts';
 import { Accounts, AuthError, type GoogleVerifier, type InviteRow, SESSION_COOKIE, SESSION_TTL, type UserRow, toMe } from './auth';
-import { type Collector, JOB_NAMES, type JobName } from './collector/collector';
+import { type Collector, JOB_NAMES } from './collector/collector';
 import type { ListingRow } from './collector/ingest';
 import type { Config } from './config';
 import type { Store } from './db';
@@ -142,6 +142,7 @@ const searchPatch = z.object({
 });
 const shareBody = z.object({ to: z.number().int().positive(), note: z.string().max(400).transform(cleanLine).pipe(z.string().max(200)).optional() });
 const inviteBody = z.object({ email: z.string().trim().toLowerCase().pipe(z.email().max(200)) });
+const collectorBody = z.object({ paused: z.boolean().optional(), run: z.enum(JOB_NAMES).optional() });
 
 interface SavedSearchRow {
   id: number;
@@ -872,7 +873,7 @@ export function createApp(deps: AppDeps) {
   });
 
   app.post('/api/admin/collector', async (c) => {
-    const body = await parse(c, z.object({ paused: z.boolean().optional(), run: z.enum(JOB_NAMES as [JobName, ...JobName[]]).optional() }));
+    const body = await parse(c, collectorBody);
     if (!body.ok) return body.res;
     const col = deps.collector;
     if (!col) return fail(c, 409, 'collector_off', 'Kolektor je isključen na ovom serveru.');

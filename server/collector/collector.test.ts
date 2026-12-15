@@ -1,14 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { DAY, HOUR } from '../../shared/time';
 import { Store } from '../db';
 import { T0, rawDetail, rawSummary } from '../testkit';
 import { Collector, MAX_PARTITION, splitYears, type Pa } from './collector';
 import { Ingest } from './ingest';
-import { type DetailResult, PaClient, PaError, type Raw, type SearchPage } from './pa';
-import { DAY, HOUR } from '../../shared/time';
 import { fromSummary } from './normalize';
+import { type Category, type DetailResult, PaClient, PaError, type Raw, type SearchPage } from './pa';
 import { Throttle } from './throttle';
 
-/** A fake PA: cars, parts and drafts by id, and search results by brand. */
 class FakePa implements Pa {
   cars = new Map<number, Raw>();
   parts = new Set<number>();
@@ -18,9 +17,8 @@ class FakePa implements Pa {
   sitemap: number[] = [];
   calls: string[] = [];
   failNext = 0;
-  readonly requestsToday = 0;
 
-  async detail(id: number, _prio: number, category: 'car' | 'auto-part' = 'car'): Promise<DetailResult> {
+  async detail(id: number, _prio: number, category: Category = 'car'): Promise<DetailResult> {
     this.calls.push(`${category}:${id}`);
     if (this.failNext > 0) {
       this.failNext--;
@@ -36,18 +34,20 @@ class FakePa implements Pa {
   async search(params: Record<string, string | number>, page: number): Promise<SearchPage> {
     this.calls.push(`search:${JSON.stringify(params)}:${page}`);
     const brands = [...new Set(this.listings.map((l) => String(l.brand)))];
-    let items = this.listings.filter((l) => (!params.brand || l.brand === params.brand) && (params.yearFrom === undefined || (Number(l.year) >= Number(params.yearFrom) && Number(l.year) <= Number(params.yearTo))));
-    const total = items.length;
-    items = items.slice((page - 1) * 25, page * 25);
-    return { total, pageCount: Math.min(300, Math.ceil(total / 25)), items, brands };
+    const matches = this.listings.filter((listing) => {
+      if (params.brand && listing.brand !== params.brand) return false;
+      if (params.yearFrom === undefined) return true;
+      const year = Number(listing.year);
+      return year >= Number(params.yearFrom) && year <= Number(params.yearTo);
+    });
+    const items = matches.slice((page - 1) * 25, page * 25);
+    return { total: matches.length, pageCount: Math.min(300, Math.ceil(matches.length / 25)), items, brands };
   }
 
   async latestCarSitemapIds(): Promise<number[]> {
     return this.sitemap;
   }
 }
-
-const throttleStub = { acquire: async () => {}, pause: () => {}, resume: () => {}, close: () => {}, intervalMs: 0, queued: 0, pausedUntilAt: null } as unknown as Throttle;
 
 function setup() {
   const store = new Store(':memory:');
@@ -60,7 +60,7 @@ function setup() {
     store,
     ingest,
     pa,
-    throttle: throttleStub,
+    throttle: { pause: () => {}, close: () => {} },
     clock: () => now.t,
     log: () => {},
     watched: () => [],
@@ -226,7 +226,6 @@ describe('sweeps', () => {
 describe('details and health', () => {
   it('removes a listing that is gone, and queues removal checks before the backfill', async () => {
     const t = setup();
-    const { fromSummary } = await import('./normalize');
     t.ingest.upsertSummary(fromSummary(rawSummary({ id: '700' }))!, 'sweep');
     t.ingest.upsertSummary(fromSummary(rawSummary({ id: '701' }))!, 'sweep');
     t.store.run('UPDATE listings SET check_removed = 1 WHERE id = 700');
@@ -251,7 +250,6 @@ describe('details and health', () => {
 
   it('parks a listing whose details can’t be used, instead of asking for it forever', async () => {
     const t = setup();
-    const { fromSummary } = await import('./normalize');
     t.ingest.upsertSummary(fromSummary(rawSummary({ id: '300' }))!, 'sweep');
     t.pa.cars.set(300, { id: 300, title: 'bez marke' });
     const task = t.collector.nextDetailTask()!;
