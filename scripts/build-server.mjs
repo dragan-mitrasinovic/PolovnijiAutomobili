@@ -1,5 +1,3 @@
-// Bundles the API server into a single dependency-free ESM file (dist/server/index.mjs),
-// so production only needs a Node binary (SQLite comes from the built-in node:sqlite).
 import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 

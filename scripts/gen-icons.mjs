@@ -1,11 +1,9 @@
-// Generates the app icons, favicon and link-preview image into web/public.
-// Run with `npm run icons` after changing the artwork. Output is committed.
-import { readFileSync, writeFileSync } from 'node:fs';
+// Commit the generated assets after running `npm run icons`.
+import { writeFileSync } from 'node:fs';
 import { Resvg } from '@resvg/resvg-js';
 
 const OUT = 'web/public';
 
-// A friendly car with a falling-price tag, on the app's blue.
 const car = `
   <g>
     <path d="M118 300 L150 214 C158 192 176 180 200 180 L312 180 C336 180 354 192 362 214 L394 300 Z" fill="#ffffff"/>
@@ -39,9 +37,6 @@ png(icon(), 192, 'icon-192.png');
 png(icon(), 512, 'icon-512.png');
 png(icon(72, false), 512, 'icon-maskable-512.png');
 
-// Link preview: the icon and the name, drawn as shapes (no font files needed).
-const font = readFileSync('node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2');
-void font;
 const og = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630">
   <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f3f4f9"/><stop offset="1" stop-color="#dfe5ff"/></linearGradient></defs>
   <rect width="1200" height="630" fill="url(#bg)"/>

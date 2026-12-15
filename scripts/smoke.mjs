@@ -1,5 +1,4 @@
-// Read-only checks against a running deployment:   npm run smoke [baseUrl]
-// Default target: a local production run or container on port 3000.
+// npm run smoke -- [baseUrl]
 import { readFileSync } from 'node:fs';
 
 const BASE = (process.argv[2] || process.env.BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
