@@ -54,7 +54,7 @@ import { unsubscribeToken } from './mail/mailer';
 import { market, marketPosition, similarCar } from './market';
 import { addressGroup, clientAddress } from './net';
 import type { RateLimiter } from './ratelimit';
-import { type SearchCtx, buildWhere, cardsByIds, countMatches, feed, feedNewCount, search } from './search';
+import { type SearchCtx, buildWhere, cardIndex, cardsByIds, countMatches, feed, feedNewCount, search } from './search';
 import { Telemetry } from './telemetry';
 import { VERSION } from './version';
 
@@ -106,6 +106,11 @@ const idParam = (c: Context, name = 'id') => {
   const v = c.req.param(name) ?? '';
   return ID_RE.test(v) ? Number(v) : null;
 };
+
+const pageParams = (c: Context) => ({
+  offset: Math.max(0, Math.min(10_000, Number(c.req.query('offset')) || 0)),
+  limit: Math.max(1, Math.min(PAGE_MAX, Number(c.req.query('limit')) || 30)),
+});
 
 const name = z.string().max(LIMITS.name * 4).transform(cleanLine).pipe(z.string().min(1).max(LIMITS.name));
 const searchName = z.string().max(LIMITS.searchName * 4).transform(cleanLine).pipe(z.string().max(LIMITS.searchName));
@@ -399,8 +404,7 @@ export function createApp(deps: AppDeps) {
     const parsed = queryFilters(c.req.query('f'));
     if (!parsed.success) return fail(c, 400, 'bad_request', 'Neispravni filteri.');
     const sort = sortSchema.safeParse(c.req.query('sort') ?? 'newest');
-    const offset = Math.max(0, Math.min(10_000, Number(c.req.query('offset')) || 0));
-    const limit = Math.max(1, Math.min(PAGE_MAX, Number(c.req.query('limit')) || 30));
+    const { offset, limit } = pageParams(c);
     return c.json(search(store, parsed.data, sort.success ? sort.data : 'newest', ctxOf(c.var.user), offset, limit));
   });
 
@@ -591,7 +595,7 @@ export function createApp(deps: AppDeps) {
        FROM favorites f WHERE f.user_id = ? ORDER BY f.created_at DESC`,
       c.var.user.id,
     );
-    const cards = new Map(cardsByIds(store, rows.map((r) => r.id), ctxOf(c.var.user)).map((card) => [card.id, card]));
+    const cards = cardIndex(store, rows.map((row) => row.id), ctxOf(c.var.user));
     return c.json(
       rows
         .filter((r) => cards.has(r.id))
@@ -607,7 +611,7 @@ export function createApp(deps: AppDeps) {
       .map(Number);
     const ctx = ctxOf(c.var.user);
     const rows = ids.map((id) => listingRow(id)).filter((r): r is ListingRow => r !== undefined);
-    const cards = new Map(cardsByIds(store, rows.map((r) => r.id), ctx).map((card) => [card.id, card]));
+    const cards = cardIndex(store, rows.map((row) => row.id), ctx);
     return c.json(
       rows.map((r) => ({
         ...cards.get(r.id)!,
@@ -668,7 +672,7 @@ export function createApp(deps: AppDeps) {
       since,
       ...where.params,
     );
-    const cards = new Map(cardsByIds(store, rows.map((r) => r.listing_id), ctx).map((card) => [card.id, card]));
+    const cards = cardIndex(store, rows.map((row) => row.listing_id), ctx);
     return c.json(
       rows
         .filter((r) => cards.has(r.listing_id))
@@ -795,7 +799,7 @@ export function createApp(deps: AppDeps) {
       before,
     );
     const ids = [...new Set(rows.map((r) => r.listing_id).filter((id): id is number => id !== null))];
-    const cards = new Map(cardsByIds(store, ids, ctxOf(c.var.user)).map((card) => [card.id, card]));
+    const cards = cardIndex(store, ids, ctxOf(c.var.user));
     const items: NotificationDTO[] = rows.map((r) => ({
       id: r.id,
       kind: r.kind,
@@ -836,8 +840,7 @@ export function createApp(deps: AppDeps) {
   app.get('/api/feed', (c) => {
     const all = feedSearches(c.var.user.id);
     const included = all.filter((s) => s.inFeed);
-    const offset = Math.max(0, Math.min(10_000, Number(c.req.query('offset')) || 0));
-    const limit = Math.max(1, Math.min(PAGE_MAX, Number(c.req.query('limit')) || 30));
+    const { offset, limit } = pageParams(c);
     const page = feed(store, included, ctxOf(c.var.user), offset, limit);
     return c.json({ ...page, seenAt: feedSeenAt(c.var.user.id), included: included.length, searchCount: all.length } satisfies FeedDTO);
   });

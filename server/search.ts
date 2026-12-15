@@ -11,6 +11,8 @@ export interface SearchCtx {
   now: number;
 }
 
+type CardContext = Pick<SearchCtx, 'userId' | 'home'>;
+
 interface Where {
   sql: string;
   params: SQLInputValue[];
@@ -139,8 +141,7 @@ const CARD_SELECT = `l.id, l.vehicle_id, l.title, l.brand, l.model, l.year, l.pr
   EXISTS (SELECT 1 FROM favorites fa WHERE fa.user_id = ? AND fa.vehicle_id = l.vehicle_id) AS fav,
   EXISTS (SELECT 1 FROM notes n WHERE n.user_id = ? AND n.vehicle_id = l.vehicle_id) AS noted`;
 
-/** The card columns, with the parameters they need (user id twice, home coordinates for the distance). */
-export function cardSelect(ctx: Pick<SearchCtx, 'userId' | 'home'>): Where {
+function cardSelect(ctx: CardContext): Where {
   if (ctx.home) return { sql: `${CARD_SELECT}, dist_km(l.lat, l.lon, ?, ?) AS dist`, params: [ctx.userId, ctx.userId, ctx.home.lat, ctx.home.lon] };
   return { sql: `${CARD_SELECT}, NULL AS dist`, params: [ctx.userId, ctx.userId] };
 }
@@ -215,17 +216,20 @@ export function countMatches(store: Store, f: Filters, ctx: SearchCtx, since: nu
   )!.n;
 }
 
-/** Cards for these listing ids, in the given order (missing ones skipped). */
-export function cardsByIds(store: Store, ids: number[], ctx: Pick<SearchCtx, 'userId' | 'home'>): ListingCard[] {
-  if (!ids.length) return [];
+export function cardIndex(store: Store, ids: number[], ctx: CardContext): Map<number, ListingCard> {
+  if (!ids.length) return new Map();
   const select = cardSelect(ctx);
   const rows = store.all<CardRow>(
     `SELECT ${select.sql} FROM listings l WHERE l.id IN (${ids.map(() => '?').join(', ')})`,
     ...select.params,
     ...ids,
   );
-  const byId = new Map(rows.map((r) => [r.id, toCard(r)]));
-  return ids.map((id) => byId.get(id)).filter((c): c is ListingCard => c !== undefined);
+  return new Map(rows.map((row) => [row.id, toCard(row)]));
+}
+
+export function cardsByIds(store: Store, ids: number[], ctx: CardContext): ListingCard[] {
+  const cards = cardIndex(store, ids, ctx);
+  return ids.map((id) => cards.get(id)).filter((card) => card !== undefined);
 }
 
 export interface FeedSearch {
