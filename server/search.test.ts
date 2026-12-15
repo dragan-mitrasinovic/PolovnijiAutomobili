@@ -32,7 +32,6 @@ describe('search', () => {
     add(2, { price: 12_000, year: 2017, gearBox: 'Automatski / poluautomatski', model: 'Golf 7', condition: ['Prvi vlasnik', 'Servisna knjiga'], horsePower: 150 });
     add(3, { price: null, year: 2019, brand: 'Škoda', model: 'Octavia', title: 'Škoda Octavia', owner: { roles: ['ROLE_DEALER'] }, chassisNumber: null });
     add(4, { price: 3000, year: 2005, brand: 'Opel', model: 'Astra', title: 'Opel Astra', owner: { roles: [], city: 'Niš' }, chassisNumber: null });
-    // Cities: 1–2 Novi Sad (owner city), 3 unknown, 4 Niš.
   });
 
   const ids = (f: FiltersInput, sort: Sort = 'newest', userId = 1) => search(t.store, normalizeFilters(f), sort, ctx(userId), 0, 50).items.map((c) => c.id);
@@ -107,7 +106,6 @@ describe('search', () => {
     const pos = (...on: SimilarToggle[]) => marketPosition(t.store, row, similarFilters(similarCar(row), on), ctx());
     // Golf 7, 2016–2018, not itself: 10–14.
     expect(pos()).toMatchObject({ count: 5, median: 11_000, percentile: 60 });
-    // Automatics only: 10–13, too few.
     expect(pos('gearbox')).toBeNull();
     t.ingest.applyDetail(fromDetail(rawDetail({ id: 16, model: 'Golf 7', price: 12_500, year: 2016, gearBox: auto }))!, 'probe');
     expect(pos('gearbox')).toMatchObject({ count: 5, median: 12_500 });
@@ -116,7 +114,7 @@ describe('search', () => {
     expect(narrowed).toMatchObject({ gearbox: 'automatic', yearFrom: 2017, yearTo: 2017, fuels: ['Dizel'] });
     expect(similarToggleOn(car, narrowed, 'gearbox')).toBe(true);
     expect(setSimilarToggle(car, narrowed, 'year', false)).toEqual(similarFilters(car, ['gearbox', 'fuel']));
-    // Custom filters: every brand, 2016–2018 (10–14 and 16); a price cap is ignored, it's what's being compared.
+    // The price cap must not bias the comparison.
     const custom = marketPosition(t.store, row, { ...similarFilters(car), cars: [], priceTo: 10_000 }, ctx());
     expect(custom).toMatchObject({ count: 6 });
   });

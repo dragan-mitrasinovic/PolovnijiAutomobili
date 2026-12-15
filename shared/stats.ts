@@ -1,6 +1,6 @@
 import { DAY } from './time';
 
-/** Linear-interpolated quantile of an ascending array (q in 0–1). */
+/** Requires ascending values and a quantile in [0, 1]. */
 export function quantile(sorted: readonly number[], q: number): number {
   if (sorted.length === 0) return NaN;
   const pos = (sorted.length - 1) * q;
@@ -14,7 +14,6 @@ export function median(values: readonly number[]): number | null {
   return quantile([...values].sort((a, b) => a - b), 0.5);
 }
 
-/** Prices are shown rounded to 10 €, so medians look like prices rather than statistics. */
 export const roundPrice = (n: number) => Math.round(n / 10) * 10;
 
 export interface PricePoint {
@@ -22,43 +21,46 @@ export interface PricePoint {
   price: number;
 }
 
-/** Median price (with the middle half) per model year; years with fewer than 3 cars are left out. */
 export function byYear(points: readonly PricePoint[]): { year: number; median: number; p25: number; p75: number; count: number }[] {
   const groups = new Map<number, number[]>();
-  for (const p of points) {
-    let g = groups.get(p.year);
-    if (!g) groups.set(p.year, (g = []));
-    g.push(p.price);
+  for (const { year, price } of points) {
+    const prices = groups.get(year);
+    if (prices) prices.push(price);
+    else groups.set(year, [price]);
   }
   return [...groups]
     .filter(([, prices]) => prices.length >= 3)
     .sort(([a], [b]) => a - b)
     .map(([year, prices]) => {
-      const s = prices.sort((a, b) => a - b);
-      return { year, median: roundPrice(quantile(s, 0.5)), p25: roundPrice(quantile(s, 0.25)), p75: roundPrice(quantile(s, 0.75)), count: s.length };
+      prices.sort((a, b) => a - b);
+      return {
+        year,
+        median: roundPrice(quantile(prices, 0.5)),
+        p25: roundPrice(quantile(prices, 0.25)),
+        p75: roundPrice(quantile(prices, 0.75)),
+        count: prices.length,
+      };
     });
 }
 
 export interface LifePoint {
-  /** When the car was first published (the first listing, for reposts). */
+  /** First publication across all reposts. */
   since: number;
   removedAt: number | null;
 }
 
-/** How long cars stay listed: days from first publish to removal (sold or withdrawn), and the age of those still listed. */
 export function timeOnMarket(points: readonly LifePoint[], now: number) {
   const gone = points
     .filter((p) => p.removedAt !== null && p.removedAt >= p.since)
     .map((p) => (p.removedAt! - p.since) / DAY)
     .sort((a, b) => a - b);
   const active = points.filter((p) => p.removedAt === null).map((p) => Math.max(0, (now - p.since) / DAY));
-  const r = (n: number) => Math.round(n);
   return {
     sold: gone.length,
-    medianDays: gone.length >= 3 ? r(quantile(gone, 0.5)) : null,
-    p25Days: gone.length >= 3 ? r(quantile(gone, 0.25)) : null,
-    p75Days: gone.length >= 3 ? r(quantile(gone, 0.75)) : null,
-    activeMedianDays: active.length ? r(median(active)!) : null,
+    medianDays: gone.length >= 3 ? Math.round(quantile(gone, 0.5)) : null,
+    p25Days: gone.length >= 3 ? Math.round(quantile(gone, 0.25)) : null,
+    p75Days: gone.length >= 3 ? Math.round(quantile(gone, 0.75)) : null,
+    activeMedianDays: active.length ? Math.round(median(active)!) : null,
   };
 }
 
@@ -69,10 +71,7 @@ export interface TimelinePoint {
   prices: { at: number; price: number | null }[];
 }
 
-/**
- * Weekly snapshots (at the end of each week) of how many cars were listed and their median price, from `since`
- * (when the collector started; earlier weeks would miss everything removed before that) to now.
- */
+// Earlier snapshots would omit cars removed before collection began.
 export function weeklyTrend(points: readonly TimelinePoint[], since: number, now: number, maxWeeks = 26) {
   const weeks: number[] = [];
   for (let t = now; t >= since && weeks.length < maxWeeks; t -= 7 * DAY) weeks.unshift(t);
@@ -95,7 +94,7 @@ export function weeklyTrend(points: readonly TimelinePoint[], since: number, now
   });
 }
 
-/** Share (0–100) of `others` cheaper than `price`. */
+// Give ties half weight.
 export function percentileOf(price: number, others: readonly number[]): number {
   if (others.length === 0) return 50;
   const cheaper = others.filter((p) => p < price).length;

@@ -6,10 +6,8 @@ export type ListingStatus = 'active' | 'removed';
 
 export interface PublicConfigDTO {
   version: string;
-  /** null until the Google OAuth client is configured: nobody can sign in yet. */
   googleClientId: string | null;
   mailConfigured: boolean;
-  /** Local development only: sign in without Google. */
   devLogin: boolean;
 }
 
@@ -38,7 +36,7 @@ export interface ListingCard {
   model: string;
   year: number | null;
   price: number | null;
-  /** The car's price when it was first seen (across reposts), when different from now. */
+  /** Original price across reposts; null if unchanged or unknown. */
   firstPrice: number | null;
   currency: string;
   mileage: number | null;
@@ -50,10 +48,10 @@ export interface ListingCard {
   city: string | null;
   distanceKm: number | null;
   publishedAt: number | null;
-  /** First time this car was ever published (earlier than publishedAt for reposts). */
+  /** First publication, even if the car was reposted. */
   vehicleSince: number | null;
   reposts: number;
-  /** CDN base URL of the main photo; add a size suffix (see photoUrl). */
+  /** Unsized CDN URL. */
   image: string | null;
   imagesCount: number;
   sellerType: SellerType | null;
@@ -84,7 +82,6 @@ export interface ListingDetailDTO extends ListingCard {
   /** Earlier listings of the same car, newest first. */
   previous: ListingCard[];
   note: string;
-  /** Hidden by this user (with its reposts). */
   hidden: boolean;
   detailsLoaded: boolean;
   paUrl: string;
@@ -92,12 +89,11 @@ export interface ListingDetailDTO extends ListingCard {
 }
 
 export interface MarketPositionDTO {
-  /** Similar cars: same brand and model, year ±1, active, with a price. */
   count: number;
   median: number;
   p25: number;
   p75: number;
-  /** Share of similar cars cheaper than this one, 0–100. */
+  /** Price percentile (0-100), with ties counted at half weight. */
   percentile: number;
   points: { price: number; mileage: number; year: number; self?: true }[];
 }
@@ -121,7 +117,6 @@ export interface SavedSearchDTO {
   filters: Filters;
   sort: Sort;
   alerts: boolean;
-  /** Shown in the feed (on unless the person left it out). */
   inFeed: boolean;
   createdAt: number;
   matches: number;
@@ -129,19 +124,17 @@ export interface SavedSearchDTO {
   sharedBy: string | null;
 }
 
-/** A car in the feed, with the names of the person's searches it matches. */
 export interface FeedCard extends ListingCard {
   searches: string[];
-  /** When this app first saw the car (what "new since the last visit" goes by). */
+  /** Determines unread status independently of publication order. */
   firstSeenAt: number;
 }
 
 export interface FeedDTO {
   items: FeedCard[];
   total: number;
-  /** When the person last opened the feed before now (null: never); cars first seen after it are new to them. */
+  /** Previous visit, or null on the first visit. */
   seenAt: number | null;
-  /** Saved searches in the feed, and all of them (to tell "no searches" from "all left out"). */
   included: number;
   searchCount: number;
 }
@@ -185,7 +178,6 @@ export interface UserAdminDTO {
   lastSeenAt: number | null;
 }
 
-/** The invitation email: waiting to go out, sent, or given up on (null: not emailed, e.g. email isn't configured). */
 export type InviteMailStatus = 'pending' | 'sent' | 'failed';
 
 export interface InviteDTO {
@@ -206,7 +198,6 @@ export interface JobRunDTO {
 }
 
 export interface CollectorStatusDTO {
-  /** false when this server runs without the collector (COLLECTOR=off). */
   enabled: boolean;
   paused: boolean;
   health: { state: 'ok' | 'backoff'; since: number | null; lastError: string | null; nextTryAt: number | null };
@@ -220,7 +211,6 @@ export interface CollectorStatusDTO {
   mail: { configured: boolean; pausedUntil: number | null; sentToday: number; lastError: string | null };
 }
 
-/** What the collector's event timeline records (state changes, refusals with their details, failed jobs). */
 export type CollectorEventKind = 'start' | 'stop' | 'paused' | 'resumed' | 'backoff' | 'refused' | 'recovered' | 'alarm' | 'job_failed' | 'daily_limit';
 
 export interface CollectorEventDTO {
@@ -229,16 +219,12 @@ export interface CollectorEventDTO {
   detail: string;
 }
 
-/** Requests to PA in one time bucket, by outcome, and how long the collector spent in trouble or paused. */
 export interface TelemetryCountsDTO {
   requests: number;
   /** 403 without a listing's status, 429, or a Cloudflare challenge. */
   refused: number;
-  /** 5xx */
   serverErrors: number;
-  /** Timeouts and connection errors. */
   networkErrors: number;
-  /** Mean response time; null without requests. */
   avgMs: number | null;
   newCars: number;
   backoffMin: number;
@@ -253,7 +239,7 @@ export interface TelemetryDTO {
   from: number;
   to: number;
   bucketMs: number;
-  /** Every bucket from `from` to `to`, oldest first (empty ones too, e.g. while the server was down). */
+  /** Oldest first, including empty buckets. */
   buckets: TelemetryBucketDTO[];
   totals: TelemetryCountsDTO;
   /** Newest first. */
@@ -261,7 +247,6 @@ export interface TelemetryDTO {
 }
 
 export interface MarketDTO {
-  /** The filters the numbers are for (as `toMarketFilters` leaves them). */
   filters: Filters;
   active: number;
   removed: number;

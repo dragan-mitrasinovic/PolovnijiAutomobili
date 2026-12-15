@@ -1,6 +1,6 @@
 import { fold } from './text';
 
-/** A listing on polovniautomobili.com (PA accepts any slug after the id). */
+// PA resolves the ID regardless of the slug.
 export function paListingUrl(id: number, title: string): string {
   const slug = fold(title)
     .replace(/[^a-z0-9]+/g, '-')
@@ -11,12 +11,11 @@ export function paListingUrl(id: number, title: string): string {
 
 export type PhotoSize = '150x113' | '370x278' | '640x480' | '800x600' | '1920x1080';
 
-/** PA's CDN serves every photo in a few fixed sizes: `name.jpg` → `name-800x600.jpg`. */
 export function photoUrl(base: string, size: PhotoSize): string {
   return base.replace(/(?:-\d+x\d+(?:-[a-z]+)?)?(\.\w+)$/, `-${size}$1`);
 }
 
-/** Serbian plural: 1 oglas, 2 oglasa, 5 oglasa; 21 oglas, 22 oglasa, 11–14 oglasa. */
+// Serbian plurals follow the last digit, except for 11-14.
 export function plural(n: number, one: string, few: string, many: string): string {
   const abs = Math.abs(n);
   const mod10 = abs % 10;
@@ -36,7 +35,6 @@ export function formatKm(km: number | null): string | null {
   return km === null ? null : `${formatInt(km)} km`;
 }
 
-/** "Manuelni 6 brzina" → "Manuelni 6", "Automatski / poluautomatski" → "Automatik". */
 export function shortGearbox(gearbox: string | null): string | null {
   if (!gearbox) return null;
   if (/^automat/i.test(gearbox)) return 'Automatik';
@@ -44,7 +42,6 @@ export function shortGearbox(gearbox: string | null): string | null {
   return m ? `Manuelni ${m[1]}` : gearbox;
 }
 
-/** "2011 · 185.368 km · Benzin · 105 KS · Novi Sad" */
 export function specLine(c: {
   year: number | null;
   mileage: number | null;
@@ -57,7 +54,6 @@ export function specLine(c: {
     .join(' · ');
 }
 
-/** Percent change from `from` to `to`, rounded (negative = cheaper). */
 export function percentChange(from: number, to: number): number {
   return Math.round(((to - from) / from) * 100);
 }

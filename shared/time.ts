@@ -1,4 +1,3 @@
-/** Everything calendar-related (schedules, quiet hours, PA timestamps, display) happens in Belgrade time. */
 export const TZ = 'Europe/Belgrade';
 
 export const MINUTE = 60_000;
@@ -31,23 +30,19 @@ export function localParts(ms: number): LocalParts {
   return { y: p.year!, m: p.month!, d: p.day!, h: p.hour!, mi: p.minute!, s: p.second! };
 }
 
-/** How far Belgrade is ahead of UTC at this instant (1 h in winter, 2 h in summer). */
 export function offsetMs(ms: number): number {
   const p = localParts(ms);
   return Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi, p.s) - Math.floor(ms / 1000) * 1000;
 }
 
-/**
- * The instant a Belgrade wall-clock time refers to. A time skipped by the spring DST jump resolves to the hour after;
- * an ambiguous autumn time resolves to its first (summer-time) occurrence.
- */
+// Prefer the first occurrence of a repeated hour; move skipped times forward by one hour.
 export function localToEpoch(y: number, m: number, d: number, h = 0, mi = 0, s = 0): number {
   const wall = Date.UTC(y, m - 1, d, h, mi, s);
   for (const off of [2 * HOUR, HOUR]) if (offsetMs(wall - off) === off) return wall - off;
   return wall - HOUR;
 }
 
-/** PA timestamps look like "2026-11-25 12:37:51" (Belgrade time). */
+// PA sends Belgrade wall time without a UTC offset.
 export function parsePaDate(value: unknown): number | null {
   if (typeof value !== 'string') return null;
   const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(value.trim());
@@ -56,19 +51,17 @@ export function parsePaDate(value: unknown): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-/** "YYYY-MM-DD" of the Belgrade calendar day. */
 export function dayKey(ms: number): string {
   const p = localParts(ms);
   return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
 }
 
-/** Minutes since local midnight. */
 export function minuteOfDay(ms: number): number {
   const p = localParts(ms);
   return p.h * 60 + p.mi;
 }
 
-/** The next instant (strictly after `now`) the Belgrade clock shows `hour:minute`. */
+/** Strictly after `now`, in Belgrade time. */
 export function nextLocalTime(now: number, hour: number, minute = 0): number {
   const p = localParts(now);
   for (let add = 0; add < 3; add++) {
@@ -79,14 +72,13 @@ export function nextLocalTime(now: number, hour: number, minute = 0): number {
   return now + DAY;
 }
 
-/** Quiet hours as minutes since midnight; start > end wraps past midnight (e.g. 23:00–07:00). Equal means off. */
+// Equal times disable quiet hours; a later start wraps past midnight.
 export function inQuietHours(now: number, start: number | null, end: number | null): boolean {
   if (start === null || end === null || start === end) return false;
   const m = minuteOfDay(now);
   return start < end ? m >= start && m < end : m >= start || m < end;
 }
 
-/** When the current quiet period ends (only meaningful while `inQuietHours`). */
 export function quietEndsAt(now: number, end: number): number {
   return nextLocalTime(now, Math.floor(end / 60), end % 60);
 }
