@@ -183,6 +183,8 @@ web/                React + Vite + Tailwind + Motion UI
   `listing_events` (price, removed, back, reposted), `listings_fts`, `drafts`, `kv` (collector state), `users`,
   `sessions`, `invites`, `saved_searches`, `favorites`/`notes`/`hidden` (per user and car), `notifications`,
   `emails`, `pa_hourly` and `collector_events` (telemetry). Migrations are append-only (`PRAGMA user_version`); the server refuses a database newer than its code.
+  Schema v7 indexes newest-first browsing by listing ID, brand/model counts and the collector's detail backlog.
+  The first startup after upgrading builds these indexes and refreshes SQLite's query statistics for `listings`.
 
 ## API
 

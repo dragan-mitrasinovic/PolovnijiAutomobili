@@ -222,6 +222,11 @@ export const MIGRATIONS: readonly string[] = [
    CREATE INDEX collector_events_at ON collector_events (at);`,
   // v6 (1.0.16): when a nightly sweep first missed an active car; missed again on a later night, it counts as removed.
   `ALTER TABLE listings ADD COLUMN missed_at INTEGER;`,
+  // v7: newest sorts by listing id, not published_at. Include vehicle_id for the count that excludes hidden cars.
+  `CREATE INDEX listings_newest ON listings (status, superseded, id DESC, vehicle_id);
+   CREATE INDEX listings_facets ON listings (status, superseded, brand, model);
+   CREATE INDEX listings_backfill ON listings (status, id DESC) WHERE details_at IS NULL;
+   ANALYZE listings;`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
