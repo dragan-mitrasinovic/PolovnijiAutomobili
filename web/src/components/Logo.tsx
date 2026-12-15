@@ -8,7 +8,6 @@ const QUOTES = [
   'Yugo 45 · registrovan do sledećeg kvara · ozbiljni kupci 🙏',
 ];
 
-/** The app's name; tap it seven times for a surprise. */
 export function Logo() {
   const taps = useRef<number[]>([]);
   const [driving, setDriving] = useState(0);

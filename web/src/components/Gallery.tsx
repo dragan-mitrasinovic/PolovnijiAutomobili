@@ -2,15 +2,13 @@ import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { photoUrl } from '../../../shared/format';
+import { prefersReducedMotion } from '../lib/media';
 import { Photo } from './Photo';
 
-/** Finger travel before a touch counts as a horizontal swipe (or gives way to scrolling the page). */
-const SLOP = 8;
-/** A swipe moves one photo when dragged this share of the width, or flicked at least this fast (px/ms). */
-const DISTANCE = 0.2;
-const FLICK = 0.3;
-/** Trackpad: horizontal wheel travel that moves one photo; the rest of the gesture (and its inertia) is ignored. */
-const WHEEL_STEP = 40;
+const DRAG_THRESHOLD_PX = 8;
+const SWIPE_FRACTION = 0.2;
+const FLICK_PX_PER_MS = 0.3;
+const WHEEL_STEP_PX = 40;
 const WHEEL_QUIET_MS = 200;
 const EASE = 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)';
 
@@ -20,36 +18,24 @@ interface Drag {
   y: number;
   dx: number;
   dragging: boolean;
-  /** Recent positions, for the flick speed on release. */
   samples: { x: number; t: number }[];
 }
 
-const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function loopDistance(a: number, b: number, count: number): number {
+  const distance = Math.abs(a - b);
+  return Math.min(distance, count - distance);
+}
 
-/** Steps between two photos going round the loop: the photo before the first one is the last one. */
-const loopDistance = (a: number, b: number, count: number) => Math.min(Math.abs(a - b), count - Math.abs(a - b));
-
-/**
- * A horizontal strip of slides, one per width, moved with a transform rather than native scrolling: the browser keeps
- * vertical page scrolling (`touch-action: pan-y`), while a horizontal swipe follows the finger and, on release, moves
- * exactly one photo however hard it was (no momentum flinging past several photos and being pulled back).
- *
- * It goes round: past the last photo comes the first one and before the first the last. The track has a copy of the
- * last photo in front and of the first one at the end (`slides`); moving past an end slides onto the copy, then jumps
- * unseen to the real photo.
- */
 function useStrip(count: number) {
   const ref = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
   const indexRef = useRef(0);
   const drag = useRef<Drag | null>(null);
-  /** A swipe just ended: the click the browser may send after it shouldn't open the photo. */
-  const swiped = useRef(false);
-  /** Finishes a move onto a copy (the jump to the real photo); run early if anything moves the strip before then. */
+  const suppressClick = useRef(false);
   const pendingJump = useRef<(() => void) | null>(null);
+  // Animate onto a copy at either end, then jump to the real slide without a transition.
   const loop = count > 1;
-  /** Photo index → slide position in the track (the copy of the last photo comes first). */
   const slot = useCallback((i: number) => (loop ? i + 1 : i), [loop]);
   const all = Array.from({ length: count }, (_, i) => ({ i, copy: false }));
   const slides = loop ? [{ i: count - 1, copy: true }, ...all, { i: 0, copy: true }] : all;
@@ -57,7 +43,7 @@ function useStrip(count: number) {
   const place = useCallback((position: number, offsetPx: number, animate: boolean) => {
     const el = track.current;
     if (!el) return;
-    el.style.transition = animate && !reducedMotion() ? EASE : 'none';
+    el.style.transition = animate && !prefersReducedMotion() ? EASE : 'none';
     el.style.transform = `translate3d(calc(${-position * 100}% + ${offsetPx}px), 0, 0)`;
   }, []);
 
@@ -75,7 +61,7 @@ function useStrip(count: number) {
       const next = (target + count) % count;
       indexRef.current = next;
       setIndex(next);
-      if (target === next || !smooth || reducedMotion()) {
+      if (target === next || !smooth || prefersReducedMotion()) {
         place(slot(next), 0, smooth);
         return;
       }
@@ -95,7 +81,6 @@ function useStrip(count: number) {
     [count, loop, place, slot],
   );
 
-  // A new set of photos (another listing, fewer of them): stay within them, in place before the first paint.
   useLayoutEffect(() => {
     goTo(Math.min(indexRef.current, Math.max(0, count - 1)), false);
   }, [count, goTo]);
@@ -103,65 +88,61 @@ function useStrip(count: number) {
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.pointerType === 'mouse' || !e.isPrimary || drag.current) return;
     pendingJump.current?.();
-    swiped.current = false;
+    suppressClick.current = false;
     drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dragging: false, samples: [{ x: e.clientX, t: e.timeStamp }] };
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
-    const d = drag.current;
-    if (!d || e.pointerId !== d.pointer) return;
-    const dx = e.clientX - d.x;
-    const dy = e.clientY - d.y;
-    if (!d.dragging) {
-      if (Math.abs(dx) > SLOP && Math.abs(dx) > Math.abs(dy)) {
-        d.dragging = true;
-        // Only now: capturing on pointerdown would send a plain tap's click to the strip instead of the photo.
+    const gesture = drag.current;
+    if (!gesture || e.pointerId !== gesture.pointer) return;
+    const dx = e.clientX - gesture.x;
+    const dy = e.clientY - gesture.y;
+    if (!gesture.dragging) {
+      if (Math.abs(dx) > DRAG_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy)) {
+        gesture.dragging = true;
+        // Capturing on pointerdown would steal taps from the photo button.
         ref.current?.setPointerCapture(e.pointerId);
       } else {
-        if (Math.abs(dy) > SLOP) drag.current = null;
+        if (Math.abs(dy) > DRAG_THRESHOLD_PX) drag.current = null;
         return;
       }
     }
-    const i = indexRef.current;
-    // A single photo has nowhere to go: resistance.
-    d.dx = loop ? dx : dx / 3;
-    d.samples.push({ x: e.clientX, t: e.timeStamp });
-    while (d.samples.length > 2 && e.timeStamp - d.samples[0]!.t > 100) d.samples.shift();
-    place(slot(i), d.dx, false);
+    gesture.dx = loop ? dx : dx / 3;
+    const { samples } = gesture;
+    samples.push({ x: e.clientX, t: e.timeStamp });
+    while (samples.length > 2 && e.timeStamp - samples[0]!.t > 100) samples.shift();
+    place(slot(indexRef.current), gesture.dx, false);
   };
 
   const onPointerUp = (e: React.PointerEvent) => {
-    const d = drag.current;
-    if (!d || e.pointerId !== d.pointer) return;
+    const gesture = drag.current;
+    if (!gesture || e.pointerId !== gesture.pointer) return;
     drag.current = null;
-    if (!d.dragging) return;
-    swiped.current = true;
-    const first = d.samples[0]!;
+    if (!gesture.dragging) return;
+    suppressClick.current = true;
+    const first = gesture.samples[0]!;
     const speed = (e.clientX - first.x) / Math.max(1, e.timeStamp - first.t);
-    const width = ref.current?.clientWidth || 1;
+    const distance = (ref.current?.clientWidth || 1) * SWIPE_FRACTION;
     let step = 0;
-    if (d.dx < -width * DISTANCE || (d.dx < 0 && speed < -FLICK)) step = 1;
-    else if (d.dx > width * DISTANCE || (d.dx > 0 && speed > FLICK)) step = -1;
+    if (gesture.dx < -distance || (gesture.dx < 0 && speed < -FLICK_PX_PER_MS)) step = 1;
+    else if (gesture.dx > distance || (gesture.dx > 0 && speed > FLICK_PX_PER_MS)) step = -1;
     goTo(indexRef.current + step);
   };
 
-  // The browser took the gesture over (e.g. the page started scrolling): back to the photo.
   const onPointerCancel = (e: React.PointerEvent) => {
-    const d = drag.current;
-    if (!d || e.pointerId !== d.pointer) return;
+    const gesture = drag.current;
+    if (!gesture || e.pointerId !== gesture.pointer) return;
     drag.current = null;
-    if (d.dragging) goTo(indexRef.current);
+    if (gesture.dragging) goTo(indexRef.current);
   };
 
   const onClickCapture = (e: React.MouseEvent) => {
-    if (!swiped.current) return;
-    swiped.current = false;
+    if (!suppressClick.current) return;
+    suppressClick.current = false;
     e.preventDefault();
     e.stopPropagation();
   };
 
-  // Trackpads swipe sideways with wheel events: one photo per gesture. And once a touch is a swipe, its touchmoves are
-  // cancelled: otherwise Chrome starts an (invisible) fling and swallows the next tap, e.g. opening the photo.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -169,6 +150,7 @@ function useStrip(count: number) {
     let used = false;
     let quiet: ReturnType<typeof setTimeout> | null = null;
     const onTouchMove = (e: TouchEvent) => {
+      // Chrome's inertial scroll would swallow the next tap after a swipe.
       if (drag.current?.dragging && e.cancelable) e.preventDefault();
     };
     const onWheel = (e: WheelEvent) => {
@@ -181,7 +163,7 @@ function useStrip(count: number) {
       }, WHEEL_QUIET_MS);
       if (used) return;
       travel += e.deltaX;
-      if (Math.abs(travel) >= WHEEL_STEP) {
+      if (Math.abs(travel) >= WHEEL_STEP_PX) {
         used = true;
         goTo(indexRef.current + Math.sign(travel));
       }
@@ -199,13 +181,24 @@ function useStrip(count: number) {
   return { ref, track, index, goTo, bind, slides };
 }
 
-/** The strip's window: horizontal swipes are ours, vertical scrolling and pinch zoom stay with the browser. */
 const viewport = 'overflow-clip select-none [touch-action:pan-y_pinch-zoom]';
 
 const arrow =
   'absolute top-1/2 z-10 hidden size-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white transition hover:bg-black/75 [@media(hover:hover)]:flex';
 
-/** Full-screen photos: the page behind can't scroll, arrows/Escape work right away, the counter follows. */
+function GalleryArrows({ index, goTo, size }: { index: number; goTo: (index: number) => void; size: number }) {
+  return (
+    <>
+      <button type="button" aria-label="Prethodna slika" className={`${arrow} left-3`} onClick={() => goTo(index - 1)}>
+        <ChevronLeft size={size} />
+      </button>
+      <button type="button" aria-label="Sledeća slika" className={`${arrow} right-3`} onClick={() => goTo(index + 1)}>
+        <ChevronRight size={size} />
+      </button>
+    </>
+  );
+}
+
 function Viewer({ images, start, onClose }: { images: string[]; start: number; onClose: (index: number) => void }) {
   const strip = useStrip(images.length);
   const dialog = useRef<HTMLDivElement>(null);
@@ -215,14 +208,14 @@ function Viewer({ images, start, onClose }: { images: string[]; start: number; o
   useLayoutEffect(() => {
     strip.goTo(start, false);
     dialog.current?.focus({ preventScroll: true });
-    // Lock the page behind (this also removes its scrollbar on desktop).
     const html = document.documentElement;
-    const prev = [html.style.overflow, document.body.style.overflow];
+    const rootOverflow = html.style.overflow;
+    const bodyOverflow = document.body.style.overflow;
     html.style.overflow = 'hidden';
     document.body.style.overflow = 'hidden';
     return () => {
-      html.style.overflow = prev[0]!;
-      document.body.style.overflow = prev[1]!;
+      html.style.overflow = rootOverflow;
+      document.body.style.overflow = bodyOverflow;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -266,16 +259,7 @@ function Viewer({ images, start, onClose }: { images: string[]; start: number; o
             ))}
           </div>
         </div>
-        {images.length > 1 && (
-          <>
-            <button type="button" aria-label="Prethodna slika" className={`${arrow} left-3`} onClick={() => strip.goTo(strip.index - 1)}>
-              <ChevronLeft size={24} />
-            </button>
-            <button type="button" aria-label="Sledeća slika" className={`${arrow} right-3`} onClick={() => strip.goTo(strip.index + 1)}>
-              <ChevronRight size={24} />
-            </button>
-          </>
-        )}
+        {images.length > 1 && <GalleryArrows index={strip.index} goTo={strip.goTo} size={24} />}
       </div>
     </div>,
     document.body,
@@ -305,16 +289,7 @@ export function Gallery({ images, title }: { images: string[]; title: string }) 
           ))}
         </div>
       </div>
-      {images.length > 1 && (
-        <>
-          <button type="button" aria-label="Prethodna slika" className={`${arrow} left-3`} onClick={() => strip.goTo(strip.index - 1)}>
-            <ChevronLeft size={22} />
-          </button>
-          <button type="button" aria-label="Sledeća slika" className={`${arrow} right-3`} onClick={() => strip.goTo(strip.index + 1)}>
-            <ChevronRight size={22} />
-          </button>
-        </>
-      )}
+      {images.length > 1 && <GalleryArrows index={strip.index} goTo={strip.goTo} size={22} />}
       <span className="pointer-events-none absolute right-3 bottom-3 rounded-full bg-black/60 px-2.5 py-1 text-xs font-semibold text-white tabular-nums">
         {strip.index + 1} / {images.length}
       </span>
@@ -324,7 +299,6 @@ export function Gallery({ images, title }: { images: string[]; title: string }) 
           start={full}
           onClose={(i) => {
             setFull(null);
-            // Back on the page at the photo last looked at.
             requestAnimationFrame(() => strip.goTo(i, false));
           }}
         />

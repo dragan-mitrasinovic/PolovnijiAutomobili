@@ -1,12 +1,14 @@
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore } from 'react';
 
-/** Tailwind's `lg` breakpoint: desktop layouts start here, below it the app is the phone layout. */
-const WIDE = "(min-width: 64rem)";
+// Match Tailwind's lg breakpoint.
+const WIDE = '(min-width: 64rem)';
+
+export const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const subscribe = (onChange: () => void) => {
-  const q = window.matchMedia(WIDE);
-  q.addEventListener("change", onChange);
-  return () => q.removeEventListener("change", onChange);
+  const query = window.matchMedia(WIDE);
+  query.addEventListener('change', onChange);
+  return () => query.removeEventListener('change', onChange);
 };
 
 export function useWide(): boolean {

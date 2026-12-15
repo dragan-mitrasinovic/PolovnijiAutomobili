@@ -2,7 +2,6 @@ import { CarFront } from 'lucide-react';
 import { useState } from 'react';
 import { type PhotoSize, photoUrl } from '../../../shared/format';
 
-/** A listing photo straight from PA's CDN (no referrer sent). */
 export function Photo({ src, size, alt = '', className = '', eager = false }: { src: string | null; size: PhotoSize; alt?: string; className?: string; eager?: boolean }) {
   const [broken, setBroken] = useState(false);
   if (!src || broken) {

@@ -2,7 +2,6 @@ import { X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, type ReactNode } from 'react';
 
-/** Bottom sheet on phones, centered dialog on wider screens. Closes on Escape and on the backdrop. */
 export function Sheet({
   open,
   title,
@@ -16,7 +15,6 @@ export function Sheet({
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
-  /** Nearly full height (filters). */
   full?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);

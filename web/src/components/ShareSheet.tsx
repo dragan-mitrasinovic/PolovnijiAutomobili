@@ -7,7 +7,6 @@ import { toast } from '../lib/toast';
 import { Sheet } from './Sheet';
 import { Empty } from './ui';
 
-/** Sends a car or a saved search to someone else in the app. */
 export function ShareSheet({ open, onClose, path, what }: { open: boolean; onClose: () => void; path: string; what: string }) {
   const friends = useGet<FriendDTO[]>(open ? '/api/friends' : null);
   const [to, setTo] = useState<number | null>(null);
