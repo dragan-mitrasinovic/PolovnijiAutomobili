@@ -20,7 +20,15 @@ import { ChipToggle, Segmented, Toggle } from './ui';
 
 type Car = Filters['cars'][number];
 
-function NumberPair({ label, from, to, onChange, unit, step }: { label: string; from: number | null; to: number | null; onChange: (from: number | null, to: number | null) => void; unit: string; step?: number }) {
+interface NumberPairProps {
+  label: string;
+  unit: string;
+  from: number | null;
+  to: number | null;
+  onChange: (from: number | null, to: number | null) => void;
+}
+
+function NumberPair({ label, from, to, onChange, unit }: NumberPairProps) {
   const parse = (v: string) => {
     const n = Number(v.replace(/[^\d]/g, ''));
     return v.trim() === '' || !Number.isFinite(n) ? null : Math.min(n, 100_000_000);
@@ -29,9 +37,9 @@ function NumberPair({ label, from, to, onChange, unit, step }: { label: string; 
     <div className="mt-4">
       <span className="label">{label}</span>
       <div className="flex items-center gap-2">
-        <input className="field" inputMode="numeric" placeholder={`od (${unit})`} aria-label={`${label} od`} step={step} value={from ?? ''} onChange={(e) => onChange(parse(e.target.value), to)} />
+        <input className="field" inputMode="numeric" placeholder={`od (${unit})`} aria-label={`${label} od`} value={from ?? ''} onChange={(e) => onChange(parse(e.target.value), to)} />
         <span className="text-text-muted">–</span>
-        <input className="field" inputMode="numeric" placeholder={`do (${unit})`} aria-label={`${label} do`} step={step} value={to ?? ''} onChange={(e) => onChange(from, parse(e.target.value))} />
+        <input className="field" inputMode="numeric" placeholder={`do (${unit})`} aria-label={`${label} do`} value={to ?? ''} onChange={(e) => onChange(from, parse(e.target.value))} />
       </div>
     </div>
   );
@@ -52,25 +60,29 @@ function Chips<T extends string>({ label, all, value, onChange }: { label: strin
   );
 }
 
-/** Brand list, then a brand's models (none ticked = every model). */
 function CarPicker({ facets, cars, onChange, onDone }: { facets: FacetsDTO | undefined; cars: Car[]; onChange: (cars: Car[]) => void; onDone: () => void }) {
-  const [q, setQ] = useState('');
-  const [mq, setMq] = useState('');
+  const [brandQuery, setBrandQuery] = useState('');
+  const [modelQuery, setModelQuery] = useState('');
   const [brand, setBrand] = useState<string | null>(null);
-  const brands = useMemo(() => (facets?.brands ?? []).filter((b) => fold(b.brand).includes(fold(q))), [facets, q]);
+  const brands = useMemo(() => {
+    const query = fold(brandQuery);
+    return (facets?.brands ?? []).filter((b) => fold(b.brand).includes(query));
+  }, [facets, brandQuery]);
   const current = brand ? facets?.brands.find((b) => b.brand === brand) : undefined;
-  const sel = brand ? cars.find((c) => c.brand === brand) : undefined;
-  const models = (current?.models ?? []).filter((m) => fold(m.model).includes(fold(mq)));
-  const openBrand = (b: string) => {
-    setMq('');
-    setBrand(b);
+  const openBrand = (name: string) => {
+    setModelQuery('');
+    setBrand(name);
   };
 
   if (current) {
+    const query = fold(modelQuery);
+    const models = current.models.filter((m) => fold(m.model).includes(query));
+    const selected = cars.find((car) => car.brand === current.brand);
+    const otherBrands = cars.filter((car) => car.brand !== current.brand);
+    const selectModels = (models: string[]) => onChange([...otherBrands, { brand: current.brand, models }]);
     const toggle = (model: string) => {
-      const models = sel?.models ?? [];
-      const next = models.includes(model) ? models.filter((m) => m !== model) : [...models, model];
-      onChange([...cars.filter((c) => c.brand !== current.brand), { brand: current.brand, models: next }]);
+      const chosen = selected?.models ?? [];
+      selectModels(chosen.includes(model) ? chosen.filter((m) => m !== model) : [...chosen, model]);
     };
     return (
       <div>
@@ -80,11 +92,11 @@ function CarPicker({ facets, cars, onChange, onDone }: { facets: FacetsDTO | und
         <h3 className="mt-1 text-xl font-extrabold">{current.brand}</h3>
         <label className="mt-3 flex items-center justify-between rounded-xl bg-surface-2 px-3 py-3 ring-1 ring-border">
           <span className="font-semibold">Svi modeli ({formatInt(current.count)})</span>
-          <input type="checkbox" className="size-5 accent-[var(--color-accent)]" checked={!!sel && sel.models.length === 0} onChange={() => onChange([...cars.filter((c) => c.brand !== current.brand), { brand: current.brand, models: [] }])} />
+          <input type="checkbox" className="size-5 accent-[var(--color-accent)]" checked={selected?.models.length === 0} onChange={() => selectModels([])} />
         </label>
         <div className="relative mt-3">
           <SearchIcon size={18} className="absolute top-1/2 left-3 -translate-y-1/2 text-text-muted" aria-hidden />
-          <input className="field pl-10" placeholder="Traži model…" aria-label="Traži model" value={mq} onChange={(e) => setMq(e.target.value)} />
+          <input className="field pl-10" placeholder="Traži model…" aria-label="Traži model" value={modelQuery} onChange={(e) => setModelQuery(e.target.value)} />
         </div>
         <ul className="mt-2 divide-y divide-border">
           {models.length === 0 && <li className="py-3 text-sm text-text-muted">Nijedan model ne odgovara pretrazi.</li>}
@@ -94,14 +106,14 @@ function CarPicker({ facets, cars, onChange, onDone }: { facets: FacetsDTO | und
                 <span>
                   {m.model} <span className="text-sm text-text-muted">· {formatInt(m.count)}</span>
                 </span>
-                <input type="checkbox" className="size-5 accent-[var(--color-accent)]" checked={!!sel?.models.includes(m.model)} onChange={() => toggle(m.model)} />
+                <input type="checkbox" className="size-5 accent-[var(--color-accent)]" checked={!!selected?.models.includes(m.model)} onChange={() => toggle(m.model)} />
               </label>
             </li>
           ))}
         </ul>
         <div className="sticky bottom-0 flex gap-2 bg-surface pt-3">
-          {sel && (
-            <button type="button" className="btn-soft flex-1" onClick={() => onChange(cars.filter((c) => c.brand !== current.brand))}>
+          {selected && (
+            <button type="button" className="btn-soft flex-1" onClick={() => onChange(otherBrands)}>
               Ukloni marku
             </button>
           )}
@@ -109,8 +121,7 @@ function CarPicker({ facets, cars, onChange, onDone }: { facets: FacetsDTO | und
             type="button"
             className="btn-primary flex-1"
             onClick={() => {
-              // Nothing ticked yet: the brand with all its models.
-              if (!sel) onChange([...cars, { brand: current.brand, models: [] }]);
+              if (!selected) selectModels([]);
               onDone();
             }}
           >
@@ -127,7 +138,7 @@ function CarPicker({ facets, cars, onChange, onDone }: { facets: FacetsDTO | und
       </button>
       <div className="relative mt-1">
         <SearchIcon size={18} className="absolute top-1/2 left-3 -translate-y-1/2 text-text-muted" aria-hidden />
-        <input className="field pl-10" placeholder="Traži marku…" aria-label="Traži marku" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className="field pl-10" placeholder="Traži marku…" aria-label="Traži marku" value={brandQuery} onChange={(e) => setBrandQuery(e.target.value)} />
       </div>
       <ul className="mt-2 divide-y divide-border">
         {brands.map((b) => (
@@ -137,7 +148,7 @@ function CarPicker({ facets, cars, onChange, onDone }: { facets: FacetsDTO | und
                 {b.brand} <span className="text-sm text-text-muted">· {formatInt(b.count)}</span>
               </span>
               <span className="flex items-center gap-1 text-sm text-accent-text">
-                {cars.find((c) => c.brand === b.brand) ? '✓' : ''}
+                {cars.some((c) => c.brand === b.brand) ? '✓' : ''}
                 <ChevronRight size={18} className="text-text-muted" />
               </span>
             </button>
@@ -151,18 +162,21 @@ function CarPicker({ facets, cars, onChange, onDone }: { facets: FacetsDTO | und
 type FormOptions = {
   value: Filters;
   homeCity: string;
-  /** For the market view: no filters on status, posting date or price drops, and the count is of cars for sale. */
   market?: boolean;
-  /**
-   * For a listing's market position: also no price (that's what is compared), colour or "with price" filters, and
-   * resetting goes back to `defaults` (the car's default comparison).
-   */
   similar?: boolean;
-  /** What "Poništi" resets to. */
   defaults?: Filters;
 };
 
-/** The filters' draft, brand picker and fields, shown in a sheet (`FilterSheet`) or inline (`FilterPanel`). */
+const sameFilters = (a: Filters, b: Filters) => JSON.stringify(a) === JSON.stringify(b);
+
+function applyLabel({ similar, market }: FormOptions, count: number | null): string {
+  if (similar || market) {
+    const action = similar ? 'Uporedi' : 'Analiziraj';
+    return count === null ? action : `${action} (${formatInt(count)} na prodaju)`;
+  }
+  return count === null ? 'Prikaži' : `Prikaži ${formatInt(count)} ${plural(count, 'oglas', 'oglasa', 'oglasa')}`;
+}
+
 function useFilterForm({ value, homeCity, market = false, similar = false, defaults = DEFAULT_FILTERS, active, withCount }: FormOptions & { active: boolean; withCount: boolean }) {
   const noPosting = market || similar;
   const [f, setF] = useState(value);
@@ -185,7 +199,7 @@ function useFilterForm({ value, homeCity, market = false, similar = false, defau
   }, [f, active, withCount]);
 
   const set = <K extends keyof Filters>(k: K, v: Filters[K]) => setF((prev) => ({ ...prev, [k]: v }));
-  const changed = similar ? JSON.stringify(f) !== JSON.stringify(defaults) : activeFilterCount(f) > 0;
+  const changed = similar ? !sameFilters(f, defaults) : activeFilterCount(f) > 0;
 
   const body = picking ? (
     <CarPicker facets={facets} cars={f.cars} onChange={(cars) => set('cars', cars)} onDone={() => setPicking(false)} />
@@ -291,7 +305,7 @@ function useFilterForm({ value, homeCity, market = false, similar = false, defau
 }
 
 export function FilterSheet({ open, onApply, onClose, ...options }: FormOptions & { open: boolean; onApply: (f: Filters) => void; onClose: () => void }) {
-  const { value, market = false, similar = false } = options;
+  const { value } = options;
   const { f, setF, picking, setPicking, count, changed, reset, body, title } = useFilterForm({ ...options, active: open, withCount: true });
 
   useEffect(() => {
@@ -314,13 +328,7 @@ export function FilterSheet({ open, onApply, onClose, ...options }: FormOptions 
               Poništi
             </button>
             <button type="button" className="btn-primary flex-1" onClick={() => onApply(f)}>
-              {similar
-                ? `Uporedi${count === null ? '' : ` (${formatInt(count)} na prodaju)`}`
-                : market
-                ? `Analiziraj${count === null ? '' : ` (${formatInt(count)} na prodaju)`}`
-                : count === null
-                  ? 'Prikaži'
-                  : `Prikaži ${formatInt(count)} ${plural(count, 'oglas', 'oglasa', 'oglasa')}`}
+              {applyLabel(options, count)}
             </button>
           </div>
         )
@@ -331,14 +339,11 @@ export function FilterSheet({ open, onApply, onClose, ...options }: FormOptions 
   );
 }
 
-const sameFilters = (a: Filters, b: Filters) => JSON.stringify(a) === JSON.stringify(b);
-
-/** Always-visible filters for wide screens: each change applies by itself, after a short pause for typing. */
 export function FilterPanel({ onApply, className = '', ...options }: FormOptions & { onApply: (f: Filters) => void; className?: string }) {
   const { value } = options;
   const { f, setF, picking, changed, reset, body, title } = useFilterForm({ ...options, active: true, withCount: false });
 
-  // Changed from outside (a removed filter chip, editing a saved search): take it over, leaving the brand picker open.
+  // External changes must not close the brand picker.
   useEffect(() => setF((prev) => (sameFilters(prev, value) ? prev : value)), [value, setF]);
 
   useEffect(() => {

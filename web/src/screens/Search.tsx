@@ -1,7 +1,7 @@
 import { ArrowDownUp, BarChart3, BellPlus, Check, Pencil, SlidersHorizontal, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type Filters, SORTS, type Sort, activeFilterCount, filterParts, normalizeFilters } from '../../../shared/filters';
+import { type Filters, SORT_KEYS, SORTS, filterParts, normalizeFilters } from '../../../shared/filters';
 import { formatInt, plural } from '../../../shared/format';
 import type { SavedSearchDTO, SearchResultDTO } from '../../../shared/types';
 import { FilterPanel, FilterSheet } from '../components/FilterSheet';
@@ -21,6 +21,8 @@ import { editState, endEdit, freshState, meState, openMarket, searchState } from
 import { useStore } from '../lib/store';
 import { toast } from '../lib/toast';
 
+const filterKey = (filters: Filters) => JSON.stringify(normalizeFilters(filters));
+
 export function SearchScreen({ active }: { active: boolean }) {
   const { filters, sort } = useStore(searchState);
   const me = useStore(meState);
@@ -39,7 +41,7 @@ export function SearchScreen({ active }: { active: boolean }) {
   const header = useRef<HTMLElement>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
 
-  // The filter sidebar sticks right below the header, whose height changes with the filter chips and the edit bar.
+  // Chips and the edit bar change the sticky sidebar's offset.
   useEffect(() => {
     const el = header.current;
     if (!wide || !el) return;
@@ -59,12 +61,11 @@ export function SearchScreen({ active }: { active: boolean }) {
   useEffect(refresh, [refresh]);
 
   const parts = filterParts(filters);
-  const count = activeFilterCount(filters);
+  const count = parts.length;
 
   const edit = useStore(editState);
   const [saving, setSaving] = useState(false);
-  const same = (f: typeof filters) => JSON.stringify(normalizeFilters(f));
-  const edited = edit !== null && (same(filters) !== same(edit.filters) || sort !== edit.sort);
+  const edited = edit !== null && (sort !== edit.sort || filterKey(filters) !== filterKey(edit.filters));
   const leaveEdit = () => {
     endEdit();
     navigate('/alarmi/pretrage');
@@ -144,7 +145,6 @@ export function SearchScreen({ active }: { active: boolean }) {
         )}
         <main className="mx-auto max-w-2xl px-4 pt-3 pb-28 lg:mx-0 lg:max-w-none lg:min-w-0 lg:flex-1 lg:px-0">
           <AnimatePresence>
-            {/* New cars anywhere on the site only matter for the unfiltered list. */}
             {fresh > 0 && sort === 'newest' && count === 0 && total !== null && (
               <motion.button
                 type="button"
@@ -194,13 +194,13 @@ export function SearchScreen({ active }: { active: boolean }) {
         homeCity={me?.homeCity ?? 'Beograd'}
         onClose={() => setFiltersOpen(false)}
         onApply={(f) => {
-          searchState.set((s) => ({ ...s, filters: f }));
+          applyFilters(f);
           setFiltersOpen(false);
         }}
       />
       <Sheet open={sortOpen} onClose={() => setSortOpen(false)} title="Sortiraj po">
         <div role="radiogroup" aria-label="Sortiranje" className="grid gap-1.5 pb-2">
-          {(Object.entries(SORTS) as [Sort, string][]).map(([key, label]) => {
+          {SORT_KEYS.map((key) => {
             const on = key === sort;
             return (
               <button
@@ -214,7 +214,7 @@ export function SearchScreen({ active }: { active: boolean }) {
                 }}
                 className={`flex items-center justify-between rounded-xl px-4 py-3 text-left text-[15px] font-medium ring-1 transition-colors ${on ? 'bg-accent-tint text-accent-text ring-accent/40' : 'bg-surface-2 text-text ring-border'}`}
               >
-                {label}
+                {SORTS[key]}
                 {on && <Check size={18} aria-hidden />}
               </button>
             );
