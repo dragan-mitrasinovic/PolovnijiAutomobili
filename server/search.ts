@@ -102,7 +102,7 @@ const ORDER: Record<Sort, string> = {
     'CASE WHEN l.price < l.first_price THEN (l.first_price - l.price) * 1.0 / l.first_price ELSE 0 END DESC, l.id DESC',
 };
 
-export interface CardRow {
+interface CardRow {
   id: number;
   vehicle_id: number;
   title: string;
@@ -146,7 +146,8 @@ function cardSelect(ctx: CardContext): Where {
   return { sql: `${CARD_SELECT}, NULL AS dist`, params: [ctx.userId, ctx.userId] };
 }
 
-export function toCard(r: CardRow): ListingCard {
+function toCard(r: CardRow): ListingCard {
+  const publishedAt = r.published_at ?? (r.source === 'sweep' ? null : r.first_seen_at);
   return {
     id: r.id,
     vehicleId: r.vehicle_id,
@@ -165,8 +166,8 @@ export function toCard(r: CardRow): ListingCard {
     chassis: r.chassis,
     city: r.city,
     distanceKm: r.dist === null ? null : Math.round(r.dist),
-    publishedAt: r.published_at ?? (r.source === 'sweep' ? null : r.first_seen_at),
-    vehicleSince: r.vehicle_since ?? r.published_at ?? (r.source === 'sweep' ? null : r.first_seen_at),
+    publishedAt,
+    vehicleSince: r.vehicle_since ?? publishedAt,
     reposts: r.reposts,
     image: r.image,
     imagesCount: r.images_count,
@@ -230,6 +231,13 @@ export function cardIndex(store: Store, ids: number[], ctx: CardContext): Map<nu
 export function cardsByIds(store: Store, ids: number[], ctx: CardContext): ListingCard[] {
   const cards = cardIndex(store, ids, ctx);
   return ids.map((id) => cards.get(id)).filter((card) => card !== undefined);
+}
+
+export function vehicleListings(store: Store, vehicleId: number, ctx: CardContext): ListingCard[] {
+  const select = cardSelect(ctx);
+  return store
+    .all<CardRow>(`SELECT ${select.sql} FROM listings l WHERE l.vehicle_id = ? ORDER BY l.id`, ...select.params, vehicleId)
+    .map(toCard);
 }
 
 export interface FeedSearch {

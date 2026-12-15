@@ -19,7 +19,6 @@ import {
   toSimilarFilters,
   toMarketFilters,
 } from '../shared/filters';
-import { paListingUrl } from '../shared/format';
 import { CITY_NAMES, cityCoords } from '../shared/geo';
 import { cleanBlock, cleanLine } from '../shared/text';
 import { DAY } from '../shared/time';
@@ -31,8 +30,6 @@ import type {
   FriendDTO,
   HealthDTO,
   InviteDTO,
-  ListingDetailDTO,
-  ListingEventDTO,
   MarketDTO,
   NotificationDTO,
   NotificationKind,
@@ -44,11 +41,11 @@ import type {
 import type { Alerts } from './alerts';
 import { Accounts, AuthError, type GoogleVerifier, type InviteRow, SESSION_COOKIE, SESSION_TTL, type UserRow, toMe } from './auth';
 import { type Collector, JOB_NAMES, type JobName } from './collector/collector';
-import { EXTRA_FIELDS } from './collector/normalize';
 import type { ListingRow } from './collector/ingest';
 import type { Config } from './config';
 import type { Store } from './db';
 import type { Hub } from './hub';
+import { listingDetail } from './listing';
 import type { Mailer } from './mail/mailer';
 import { unsubscribeToken } from './mail/mailer';
 import { market, marketPosition, similarCar } from './market';
@@ -430,84 +427,19 @@ export function createApp(deps: AppDeps) {
   });
 
   const listingRow = (id: number) => store.get<ListingRow>('SELECT * FROM listings WHERE id = ?', id);
+  const requestedListing = (c: Context) => {
+    const id = idParam(c);
+    return id === null ? undefined : listingRow(id);
+  };
 
   app.get('/api/listings/:id', (c) => {
-    const id = idParam(c);
-    let row = id === null ? undefined : listingRow(id);
+    const row = requestedListing(c);
     if (!row) return fail(c, 404, 'not_found', 'Ovaj oglas ne postoji u bazi.');
-    // An old listing of a car that's been posted again: show the car's newest listing.
-    if (row.superseded) row = store.get<ListingRow>('SELECT * FROM listings WHERE vehicle_id = ? AND superseded = 0 ORDER BY id DESC LIMIT 1', row.vehicle_id) ?? row;
-    const ctx = ctxOf(c.var.user);
-    const card = cardsByIds(store, [row.id], ctx)[0]!;
-    const chain = store.all<{ id: number; published_at: number | null; first_seen_at: number; source: string }>(
-      'SELECT id, published_at, first_seen_at, source FROM listings WHERE vehicle_id = ? ORDER BY id',
-      row.vehicle_id,
-    );
-    const events: ListingEventDTO[] = [];
-    for (const l of chain) {
-      // Seen only in search results so far: the publish date comes with the details.
-      const at = l.published_at ?? (l.source === 'sweep' ? null : l.first_seen_at);
-      if (at !== null) events.push({ listingId: l.id, at, kind: 'posted', oldValue: null, newValue: null });
-    }
-    for (const e of store.all<{ listing_id: number; at: number; kind: ListingEventDTO['kind']; old_value: number | null; new_value: number | null }>(
-      `SELECT listing_id, at, kind, old_value, new_value FROM listing_events WHERE listing_id IN (${chain.map(() => '?').join(', ')})
-       AND kind IN ('price', 'removed', 'back', 'reposted') ORDER BY at, id`,
-      ...chain.map((l) => l.id),
-    )) {
-      events.push({ listingId: e.listing_id, at: e.at, kind: e.kind, oldValue: e.old_value, newValue: e.new_value });
-    }
-    events.sort((a, b) => a.at - b.at);
-    const extra = JSON.parse(row.extra) as Record<string, string>;
-    const specs: [string, string][] = [];
-    const push = (label: string, value: string | number | null | undefined) => {
-      if (value !== null && value !== undefined && value !== '') specs.push([label, String(value)]);
-    };
-    push('Godište', row.year);
-    push('Kilometraža', row.mileage !== null ? `${row.mileage.toLocaleString('sr-Latn-RS')} km` : null);
-    push('Gorivo', row.fuel);
-    push('Menjač', row.gearbox);
-    push('Snaga', row.power_kw ? `${row.power_kw} kW / ${row.power_hp ?? '?'} KS` : null);
-    push('Kubikaža', row.engine_cc ? `${row.engine_cc.toLocaleString('sr-Latn-RS')} cm³` : null);
-    push('Karoserija', row.chassis);
-    push('Pogon', row.drive);
-    push('Emisiona klasa', row.emission ? `Euro ${row.emission}` : null);
-    push('Vrata', row.doors);
-    push('Sedišta', row.seats);
-    push('Boja', row.color);
-    push('Oštećenje', row.damaged);
-    push('Registrovan do', row.registration);
-    push('Tablice', row.origin);
-    for (const [key, label] of Object.entries(EXTRA_FIELDS)) push(label, extra[key]);
-    const note = store.get<{ text: string }>('SELECT text FROM notes WHERE user_id = ? AND vehicle_id = ?', c.var.user.id, row.vehicle_id)?.text ?? '';
-    const detail: ListingDetailDTO = {
-      ...card,
-      images: JSON.parse(row.images) as string[],
-      description: row.description,
-      equipment: JSON.parse(row.equipment) as string[],
-      safety: JSON.parse(row.safety) as string[],
-      conditions: JSON.parse(row.conditions) as string[],
-      specs,
-      vin: row.vin,
-      events,
-      previous: cardsByIds(
-        store,
-        chain.filter((l) => l.id !== row.id).map((l) => l.id).reverse(),
-        ctx,
-      ),
-      note,
-      hidden: store.get('SELECT 1 FROM hidden WHERE user_id = ? AND vehicle_id = ?', c.var.user.id, row.vehicle_id) !== undefined,
-      detailsLoaded: (row.details_at ?? 0) > 0,
-      paUrl: paListingUrl(row.id, row.title),
-      market: marketPosition(store, row, similarFilters(similarCar(row)), ctx),
-    };
-    if (!detail.images.length && row.image) detail.images = [row.image];
-    return c.json(detail);
+    return c.json(listingDetail(store, row, ctxOf(c.var.user)));
   });
 
-  // Where the price sits among similar cars, for any `?f=<filters json>` (see toSimilarFilters); none means the default.
   app.get('/api/listings/:id/market', (c) => {
-    const id = idParam(c);
-    const row = id === null ? undefined : listingRow(id);
+    const row = requestedListing(c);
     if (!row) return fail(c, 404, 'not_found', 'Ovaj oglas ne postoji u bazi.');
     const raw = c.req.query('f');
     const parsed = raw === undefined ? null : queryFilters(raw);
@@ -516,13 +448,8 @@ export function createApp(deps: AppDeps) {
     return c.json({ market: marketPosition(store, row, f, ctxOf(c.var.user)) });
   });
 
-  const vehicleOf = (c: Context<Env>) => {
-    const id = idParam(c);
-    return id === null ? undefined : listingRow(id);
-  };
-
   app.post('/api/listings/:id/favorite', async (c) => {
-    const row = vehicleOf(c);
+    const row = requestedListing(c);
     if (!row) return fail(c, 404, 'not_found', 'Ovaj oglas ne postoji u bazi.');
     const body = await parse(c, z.object({ on: z.boolean() }));
     if (!body.ok) return body.res;
@@ -533,7 +460,7 @@ export function createApp(deps: AppDeps) {
   });
 
   app.put('/api/listings/:id/note', async (c) => {
-    const row = vehicleOf(c);
+    const row = requestedListing(c);
     if (!row) return fail(c, 404, 'not_found', 'Ovaj oglas ne postoji u bazi.');
     const body = await parse(c, z.object({ text: noteText }));
     if (!body.ok) return body.res;
@@ -550,7 +477,7 @@ export function createApp(deps: AppDeps) {
   });
 
   app.post('/api/listings/:id/hide', async (c) => {
-    const row = vehicleOf(c);
+    const row = requestedListing(c);
     if (!row) return fail(c, 404, 'not_found', 'Ovaj oglas ne postoji u bazi.');
     const body = await parse(c, z.object({ on: z.boolean() }));
     if (!body.ok) return body.res;
@@ -562,7 +489,7 @@ export function createApp(deps: AppDeps) {
   const friend = (me: UserRow, id: number) => (id === me.id ? undefined : accounts.user(id));
 
   app.post('/api/listings/:id/share', async (c) => {
-    const row = vehicleOf(c);
+    const row = requestedListing(c);
     if (!row) return fail(c, 404, 'not_found', 'Ovaj oglas ne postoji u bazi.');
     const body = await parse(c, shareBody);
     if (!body.ok) return body.res;
