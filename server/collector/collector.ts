@@ -30,23 +30,17 @@ export interface CollectorDeps {
 export const JOB_NAMES = ['probe', 'sitemap', 'watched', 'sweep'] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
-/** PA serves at most 300 pages of 25; above this a partition is split further. */
+// Split before PA's 300-page cutoff.
 export const MAX_PARTITION = 7400;
-const PAGE = 25;
-/** Probing stops after this many IDs in a row that are neither a car nor an auto part (the counter's frontier). */
+const PAGE_SIZE = 25;
 const FRONTIER_MISSES = 6;
 const MAX_PROBES = 80;
 const DRAFT_TTL = 2 * DAY;
-/** Requests per hourly recheck (at 4 s each, about 40 minutes). */
 const WATCHED_BUDGET = 600;
 const SITEMAP_WINDOW = 6000;
 const BLOCKED_ALARM_AFTER = 30 * MINUTE;
 const SWEEP_HOUR = 3;
-/**
- * The sweep runs every night over one of this many parts of the brands, so each car is seen every this many nights
- * (favorites and alert matches are rechecked hourly anyway). Short nightly runs instead of one long one keep the load
- * on PA low and even.
- */
+// Rotate brands across nights to spread the load after the initial full sweep.
 export const SWEEP_PARTS = 3;
 
 export interface Health {
@@ -65,7 +59,6 @@ function isProviderFailure(error: PaError): boolean {
   return error.blocked || error.status === null || error.status >= 502;
 }
 
-/** Splits a year range in two for PA's 7,500-result cap. */
 export function splitYears(from: number, to: number): [[number, number], [number, number]] {
   const mid = Math.floor((from + to) / 2);
   return [
@@ -74,26 +67,18 @@ export function splitYears(from: number, to: number): [[number, number], [number
   ];
 }
 
-/**
- * Keeps the database in step with polovniautomobili.com:
- * - probe: new listing IDs every few minutes (PA's IDs come from one counter for the whole site),
- * - sitemap: hourly safety net from PA's newest car sitemap,
- * - watched: hourly recheck of favorites and saved-search matches (price drops, removals),
- * - sweep: every night, a walk through a third of the brands in search results (prices, removals, anything missed),
- * - details: a queue that fetches full details (new, changed, removal checks, then the backfill).
- * All requests share one throttle, most urgent first.
- */
 export class Collector {
   private stopped = false;
   private readonly running = new Set<JobName>();
   private readonly timers: ReturnType<typeof setTimeout>[] = [];
+  private readonly failures = new Map<number, number>();
   private health: Health;
   private wake: (() => void) | null = null;
   private readonly pa: Pa;
 
-  constructor(private readonly d: CollectorDeps) {
-    this.health = d.store.kvGet<Health>('collector.health') ?? OK;
-    const pa = d.pa;
+  constructor(private readonly deps: CollectorDeps) {
+    this.health = deps.store.kvGet<Health>('collector.health') ?? OK;
+    const { pa } = deps;
     this.pa = {
       detail: (id, prio, category) => this.call(() => pa.detail(id, prio, category)),
       search: (params, page, prio) => this.call(() => pa.search(params, page, prio)),
@@ -102,12 +87,12 @@ export class Collector {
   }
 
   get paused(): boolean {
-    return this.d.store.kvGet<boolean>('collector.paused') === true;
+    return this.deps.store.kvGet<boolean>('collector.paused') === true;
   }
 
   setPaused(paused: boolean): void {
-    if (paused !== this.paused) this.d.event?.(paused ? 'paused' : 'resumed', '');
-    this.d.store.kvSet('collector.paused', paused);
+    if (paused !== this.paused) this.deps.event?.(paused ? 'paused' : 'resumed', '');
+    this.deps.store.kvSet('collector.paused', paused);
     if (!paused) this.wake?.();
   }
 
@@ -120,23 +105,22 @@ export class Collector {
   }
 
   lastRun(job: JobName): JobRunDTO | null {
-    return this.d.store.kvGet<JobRunDTO>(`job.${job}`);
+    return this.deps.store.kvGet<JobRunDTO>(`job.${job}`);
   }
 
-  /** Whether a sweep starting at `at` is due: the last successful one began more than half a day before. */
   sweepDue(at: number): boolean {
     const last = this.lastRun('sweep');
     return !last || !last.ok || at - last.at >= DAY / 2;
   }
 
-  /** The next 03:00 (Belgrade) on which a sweep is due. */
   nextSweepAt(): number {
-    const t = nextLocalTime(this.d.clock(), SWEEP_HOUR);
-    return this.sweepDue(t) ? t : nextLocalTime(t, SWEEP_HOUR);
+    const next = nextLocalTime(this.deps.clock(), SWEEP_HOUR);
+    return this.sweepDue(next) ? next : nextLocalTime(next, SWEEP_HOUR);
   }
 
   start(): void {
-    if (this.d.store.kvGet<number>('collector.startedAt') === null) this.d.store.kvSet('collector.startedAt', this.d.clock());
+    const { store, ingest } = this.deps;
+    if (store.kvGet<number>('collector.startedAt') === null) store.kvSet('collector.startedAt', this.deps.clock());
     void this.detailsLoop();
     const every = (job: JobName, firstMs: number, everyMs: number) => {
       const tick = () => {
@@ -145,45 +129,44 @@ export class Collector {
       };
       this.timers.push(setTimeout(tick, firstMs));
     };
-    every('probe', 20_000, this.d.probeIntervalMs);
-    every('sitemap', 60_000, HOUR);
+    every('probe', 20_000, this.deps.probeIntervalMs);
+    every('sitemap', MINUTE, HOUR);
     every('watched', 10 * MINUTE, HOUR);
-    // The sweep at 03:00 every night; also right away when the database was never filled or a sweep is overdue (e.g.
-    // after a long outage).
+
     const lastSweep = this.lastRun('sweep');
-    if (!this.d.ingest.baselineDone || !lastSweep || this.d.clock() - lastSweep.at > 26 * HOUR) {
+    if (!ingest.baselineDone || !lastSweep || this.deps.clock() - lastSweep.at > 26 * HOUR) {
       this.timers.push(setTimeout(() => void this.run('sweep'), 5000));
     }
+    // Recalculate each night so the sweep stays on Belgrade time across DST changes.
+    const untilSweep = () => Math.max(MINUTE, nextLocalTime(this.deps.clock(), SWEEP_HOUR) - this.deps.clock());
     const nightly = () => {
-      if (this.sweepDue(this.d.clock())) void this.run('sweep');
-      this.timers.push(setTimeout(nightly, Math.max(MINUTE, nextLocalTime(this.d.clock(), SWEEP_HOUR) - this.d.clock())));
+      if (this.sweepDue(this.deps.clock())) void this.run('sweep');
+      this.timers.push(setTimeout(nightly, untilSweep()));
     };
-    this.timers.push(setTimeout(nightly, Math.max(MINUTE, nextLocalTime(this.d.clock(), SWEEP_HOUR) - this.d.clock())));
+    this.timers.push(setTimeout(nightly, untilSweep()));
     for (const t of this.timers) t.unref?.();
   }
 
   stop(): void {
     this.stopped = true;
     for (const t of this.timers) clearTimeout(t);
-    this.d.throttle.close();
+    this.deps.throttle.close();
     this.wake?.();
   }
 
-  /** Runs a job unless it is already running (or the collector is paused). Never throws. */
   async run(job: JobName): Promise<void> {
-    if (this.stopped || this.paused || this.running.has(job)) return;
+    if (this.stopped || this.paused || this.isRunning(job)) return;
     this.running.add(job);
-    const started = this.d.clock();
+    const started = this.deps.clock();
     try {
       const info = await this[job]();
-      if (info !== undefined) this.d.store.kvSet(`job.${job}`, { at: started, ok: true, info } satisfies JobRunDTO);
+      this.deps.store.kvSet(`job.${job}`, { at: started, ok: true, info } satisfies JobRunDTO);
     } catch (err) {
-      if (!(err instanceof ClosedError)) {
-        const message = err instanceof Error ? err.message : String(err);
-        this.d.log(`job ${job} failed:`, message);
-        this.d.event?.('job_failed', `${job}: ${message}`);
-        this.d.store.kvSet(`job.${job}`, { at: started, ok: false, info: message } satisfies JobRunDTO);
-      }
+      if (err instanceof ClosedError) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.deps.log(`job ${job} failed:`, message);
+      this.deps.event?.('job_failed', `${job}: ${message}`);
+      this.deps.store.kvSet(`job.${job}`, { at: started, ok: false, info: message } satisfies JobRunDTO);
     } finally {
       this.running.delete(job);
     }
@@ -207,47 +190,44 @@ export class Collector {
     if (this.health.state === 'ok' && this.health.failures === 0) return;
     const { alarmed, since, failures } = this.health;
     this.health = { ...OK };
-    this.d.store.kvSet('collector.health', this.health);
-    const after = since === null ? '' : ` posle ${Math.max(1, Math.round((this.d.clock() - since) / MINUTE))} min`;
-    this.d.log(`PA reachable again${since === null ? '' : ` after ${Math.round((this.d.clock() - since) / 1000)} s`} (${failures} errors)`);
-    this.d.event?.('recovered', `PA ponovo odgovara${after} (grešaka: ${failures})`);
-    if (alarmed) this.d.onAlarm?.('recovered', `Polovni automobili ponovo odgovara${after}.`);
+    this.deps.store.kvSet('collector.health', this.health);
+    const after = since === null ? '' : ` posle ${Math.max(1, Math.round((this.deps.clock() - since) / MINUTE))} min`;
+    const elapsed = since === null ? '' : ` after ${Math.round((this.deps.clock() - since) / 1000)} s`;
+    this.deps.log(`PA reachable again${elapsed} (${failures} errors)`);
+    this.deps.event?.('recovered', `PA ponovo odgovara${after} (grešaka: ${failures})`);
+    if (alarmed) this.deps.onAlarm?.('recovered', `Polovni automobili ponovo odgovara${after}.`);
   }
 
   private failed(err: PaError): void {
-    const now = this.d.clock();
+    const now = this.deps.clock();
     const failures = this.health.failures + 1;
     const backoff = Math.min(30 * MINUTE, MINUTE * 2 ** (failures - 1));
     const since = this.health.since ?? now;
-    if (failures === 1) this.d.event?.('backoff', err.message);
+    if (failures === 1) this.deps.event?.('backoff', err.message);
     this.health = { state: 'backoff', since, lastError: err.message, nextTryAt: now + backoff, failures, alarmed: this.health.alarmed };
-    this.d.throttle.pause(now + backoff);
+    this.deps.throttle.pause(now + backoff);
     if (!this.health.alarmed && now - since >= BLOCKED_ALARM_AFTER) {
       this.health.alarmed = true;
-      this.d.event?.('alarm', err.message);
-      this.d.onAlarm?.('blocked', err.message);
+      this.deps.event?.('alarm', err.message);
+      this.deps.onAlarm?.('blocked', err.message);
     }
-    this.d.store.kvSet('collector.health', this.health);
-    this.d.log(`PA error (${err.message}), pausing ${Math.round(backoff / 1000)} s`);
+    this.deps.store.kvSet('collector.health', this.health);
+    this.deps.log(`PA error (${err.message}), pausing ${Math.round(backoff / 1000)} s`);
   }
 
   private maxListingId(): number {
-    return this.d.store.get<{ m: number | null }>('SELECT MAX(id) AS m FROM listings')?.m ?? 0;
+    return this.deps.store.get<{ m: number | null }>('SELECT MAX(id) AS m FROM listings')?.m ?? 0;
   }
 
-  // --- probe ----------------------------------------------------------------------------------------
-
-  /** Walks the ID counter from where it stopped last time, then rechecks drafts that may have gone live. */
   async probe(): Promise<string> {
-    const { store, ingest } = this.d;
-    const pa = this.pa;
+    const { store, ingest } = this.deps;
     const knownMax = Math.max(store.kvGet<number>('probe.knownMax') ?? 0, this.maxListingId());
     let cursor = store.kvGet<number>('probe.cursor');
     if (cursor === null) {
       if (!knownMax) return 'čeka prvi sitemap/sweep da sazna gde je brojač';
       cursor = knownMax + 1;
     }
-    // After a long outage, the sitemap and the nightly sweep catch up on the gap; probing continues near the top.
+    // The sitemap and nightly sweep fill large gaps after an outage.
     if (knownMax - cursor > 3000) cursor = knownMax - 300;
     let id = cursor;
     let lastHit = cursor - 1;
@@ -255,31 +235,32 @@ export class Collector {
     let probes = 0;
     let cars = 0;
     let drafts = 0;
-    while (probes < MAX_PROBES && !(misses >= FRONTIER_MISSES && id > knownMax) && !this.stopped) {
+    const atFrontier = () => misses >= FRONTIER_MISSES && id > knownMax;
+    while (probes < MAX_PROBES && !atFrontier() && !this.stopped) {
       if (ingest.listing(id)?.details_at) {
         lastHit = id;
         misses = 0;
         id++;
         continue;
       }
-      // Most ids are auto parts, so they're asked about first: one request for a part instead of two.
-      const part = await pa.detail(id, PRIO.probe, 'auto-part');
+      // Most IDs on PA's shared counter belong to parts, not cars.
+      const part = await this.pa.detail(id, PRIO.probe, 'auto-part');
       probes++;
       let hit = part.kind !== 'gone';
       if (!hit) {
-        const r = await pa.detail(id, PRIO.probe);
+        const result = await this.pa.detail(id, PRIO.probe);
         probes++;
-        if (r.kind === 'listing') {
-          const d = fromDetail(r.raw);
-          if (d) {
-            ingest.applyDetail(d, 'probe');
+        if (result.kind === 'listing') {
+          const detail = fromDetail(result.raw);
+          if (detail) {
+            ingest.applyDetail(detail, 'probe');
             cars++;
           }
-        } else if (r.kind === 'draft') {
-          store.run('INSERT OR IGNORE INTO drafts (id, first_at, next_at) VALUES (?, ?, ?)', id, this.d.clock(), this.d.clock() + 10 * MINUTE);
+        } else if (result.kind === 'draft') {
+          store.run('INSERT OR IGNORE INTO drafts (id, first_at, next_at) VALUES (?, ?, ?)', id, this.deps.clock(), this.deps.clock() + 10 * MINUTE);
           drafts++;
         }
-        hit = r.kind !== 'gone';
+        hit = result.kind !== 'gone';
       }
       if (hit) {
         lastHit = id;
@@ -287,81 +268,66 @@ export class Collector {
       } else misses++;
       id++;
     }
-    // Stopped at the frontier: probe the trailing misses again next time (they may not be allocated yet). Stopped by
-    // the request cap: carry on from here.
-    store.kvSet('probe.cursor', misses >= FRONTIER_MISSES && id > knownMax ? lastHit + 1 : id);
+    // IDs past the frontier may not be allocated yet. Retry them next time.
+    store.kvSet('probe.cursor', atFrontier() ? lastHit + 1 : id);
     const fromDrafts = await this.recheckDrafts();
     return `${probes} provera, ${cars} novih automobila, ${drafts} u pripremi, ${fromDrafts} objavljenih iz pripreme`;
   }
 
   private async recheckDrafts(): Promise<number> {
-    const { store, ingest } = this.d;
-    const pa = this.pa;
-    const now = this.d.clock();
+    const { store, ingest } = this.deps;
+    const now = this.deps.clock();
     store.run('DELETE FROM drafts WHERE first_at < ?', now - DRAFT_TTL);
     const due = store.all<{ id: number; attempts: number }>('SELECT id, attempts FROM drafts WHERE next_at <= ? ORDER BY next_at LIMIT 30', now);
     let published = 0;
     for (const draft of due) {
       if (this.stopped) break;
-      const r = await pa.detail(draft.id, PRIO.probe);
-      if (r.kind === 'listing') {
-        const d = fromDetail(r.raw);
-        if (d) ingest.applyDetail(d, 'probe');
-        store.run('DELETE FROM drafts WHERE id = ?', draft.id);
-        published++;
-      } else if (r.kind === 'gone' || r.kind === 'removed') {
-        store.run('DELETE FROM drafts WHERE id = ?', draft.id);
-      } else {
+      const result = await this.pa.detail(draft.id, PRIO.probe);
+      if (result.kind === 'draft') {
         const wait = Math.min(4 * HOUR, 10 * MINUTE * 2 ** (draft.attempts + 1));
-        store.run('UPDATE drafts SET attempts = attempts + 1, next_at = ? WHERE id = ?', this.d.clock() + wait, draft.id);
+        store.run('UPDATE drafts SET attempts = attempts + 1, next_at = ? WHERE id = ?', this.deps.clock() + wait, draft.id);
+        continue;
       }
+      if (result.kind === 'listing') {
+        const detail = fromDetail(result.raw);
+        if (detail) ingest.applyDetail(detail, 'probe');
+        published++;
+      }
+      store.run('DELETE FROM drafts WHERE id = ?', draft.id);
     }
     return published;
   }
 
-  // --- sitemap --------------------------------------------------------------------------------------
-
-  /** Cars in PA's newest sitemap that the database doesn't have yet. */
   async sitemap(): Promise<string> {
-    const { store, ingest } = this.d;
-    const pa = this.pa;
-    const ids = await pa.latestCarSitemapIds(PRIO.sweep);
+    const { store, ingest } = this.deps;
+    const ids = await this.pa.latestCarSitemapIds(PRIO.sweep);
     if (!ids.length) return 'prazan sitemap';
     const max = Math.max(...ids);
     store.kvSet('probe.knownMax', Math.max(store.kvGet<number>('probe.knownMax') ?? 0, max));
     if (store.kvGet<number>('probe.cursor') === null) store.kvSet('probe.cursor', max + 1);
-    // Before the first full sweep everything is unknown; the sweep is about to fetch it all far more cheaply.
+    // The first sweep fills the database more cheaply than individual requests.
     if (!ingest.baselineDone) return `${ids.length} u sitemapu; brojač je na ${max}`;
-    // Only the newest part of the counter (about a day of ids): older gaps are the nightly sweep's job.
     const recent = (store.kvGet<number>('probe.cursor') ?? max) - SITEMAP_WINDOW;
     const missing = ids.filter((id) => id >= recent && !store.get('SELECT 1 FROM listings WHERE id = ? UNION ALL SELECT 1 FROM drafts WHERE id = ?', id, id));
     let added = 0;
     for (const id of missing.slice(-150)) {
       if (this.stopped) break;
-      const r = await pa.detail(id, PRIO.urgent);
-      if (r.kind === 'listing') {
-        const d = fromDetail(r.raw);
-        if (d) {
-          ingest.applyDetail(d, 'sitemap');
-          added++;
-        }
-      }
+      const result = await this.pa.detail(id, PRIO.urgent);
+      if (result.kind !== 'listing') continue;
+      const detail = fromDetail(result.raw);
+      if (!detail) continue;
+      ingest.applyDetail(detail, 'sitemap');
+      added++;
     }
     return `${ids.length} u sitemapu, ${missing.length} nepoznatih, ${added} dodato`;
   }
 
-  // --- sweeps ---------------------------------------------------------------------------------------
-
-  /**
-   * Tonight's part of the brands (all of them for the first fill), brand by brand (split by year where a brand has more
-   * than PA will page through).
-   */
   async sweep(): Promise<string> {
-    const { store } = this.d;
-    const started = this.d.clock();
+    const { store, ingest } = this.deps;
+    const started = this.deps.clock();
     const first = await this.pa.search({}, 1, PRIO.sweep);
     if (!first.brands.length) throw new PaError('no brand list in search results', 200, false);
-    const part = this.d.ingest.baselineDone ? (store.kvGet<number>('sweep.part') ?? 0) % SWEEP_PARTS : null;
+    const part = ingest.baselineDone ? (store.kvGet<number>('sweep.part') ?? 0) % SWEEP_PARTS : null;
     const parts = this.sweepParts(first.brands);
     const brands = part === null ? first.brands : first.brands.filter((b) => parts[b] === part);
     let seen = 0;
@@ -369,12 +335,12 @@ export class Collector {
     for (const brand of brands) {
       if (this.stopped) throw new ClosedError();
       seen += await this.sweepRange(brand, null, PRIO.sweep, started, false);
-      removed += this.missed('brand = ?', [brand], started);
+      removed += this.recordMisses('brand = ?', [brand], started);
     }
-    // Cars of a brand PA no longer lists (e.g. renamed) are missed every night.
-    removed += this.missed("COALESCE(brand, '') NOT IN (SELECT value FROM json_each(?))", [JSON.stringify(first.brands)], started);
-    if (!this.d.ingest.baselineDone) {
-      store.kvSet('collector.baselineAt', this.d.clock());
+    // Renamed or delisted brands never appear in the rotation.
+    removed += this.recordMisses("COALESCE(brand, '') NOT IN (SELECT value FROM json_each(?))", [JSON.stringify(first.brands)], started);
+    if (!ingest.baselineDone) {
+      store.kvSet('collector.baselineAt', this.deps.clock());
       if (store.kvGet<number>('probe.cursor') === null) store.kvSet('probe.cursor', this.maxListingId() + 1);
     }
     if (part !== null) store.kvSet('sweep.part', (part + 1) % SWEEP_PARTS);
@@ -383,41 +349,36 @@ export class Collector {
     return `${which}: ${seen} oglasa u ${brands.length} marki (PA kaže ${first.total} ukupno), ${removed} uklonjeno`;
   }
 
-  /** Which part of the sweep each brand is in: kept from night to night; a brand new to the list joins the lightest part. */
   private sweepParts(brands: string[]): Record<string, number> {
-    const { store } = this.d;
+    const { store } = this.deps;
     const saved = store.kvGet<Record<string, number>>('sweep.parts') ?? {};
     const counts = new Map(
       store
         .all<{ brand: string; n: number }>("SELECT brand, COUNT(*) AS n FROM listings WHERE status = 'active' AND superseded = 0 GROUP BY brand")
         .map((r) => [r.brand, r.n]),
     );
-    const weight = (b: string) => Math.max(1, counts.get(b) ?? 0);
+    const weight = (brand: string) => Math.max(1, counts.get(brand) ?? 0);
     const parts: Record<string, number> = {};
     const load: number[] = Array.from({ length: SWEEP_PARTS }, () => 0);
-    for (const b of brands) {
-      const p = saved[b];
-      if (p === undefined || p < 0 || p >= SWEEP_PARTS) continue;
-      parts[b] = p;
-      load[p]! += weight(b);
+    for (const brand of brands) {
+      const part = saved[brand];
+      if (part === undefined || part < 0 || part >= SWEEP_PARTS) continue;
+      parts[brand] = part;
+      load[part] += weight(brand);
     }
-    const fresh = brands.filter((b) => parts[b] === undefined).sort((a, b) => weight(b) - weight(a) || a.localeCompare(b));
-    for (const b of fresh) {
-      const p = load.indexOf(Math.min(...load));
-      parts[b] = p;
-      load[p]! += weight(b);
+    const newBrands = brands.filter((brand) => parts[brand] === undefined).sort((a, b) => weight(b) - weight(a) || a.localeCompare(b));
+    for (const brand of newBrands) {
+      const part = load.indexOf(Math.min(...load));
+      parts[brand] = part;
+      load[part] += weight(brand);
     }
     store.kvSet('sweep.parts', parts);
     return parts;
   }
 
-  /**
-   * Active cars that a finished stretch of the sweep should have seen but didn't. The first miss is noted; a car missed
-   * again on a later night is removed, as of the first miss. No detail request each: that would be thousands a night.
-   * Returns how many were removed.
-   */
-  private missed(where: string, params: (string | number)[], started: number): number {
-    const { store, ingest } = this.d;
+  // A listing can move between pages mid-sweep. Confirm on a later night but date removal to the first miss.
+  private recordMisses(where: string, params: (string | number)[], started: number): number {
+    const { store, ingest } = this.deps;
     const cond = `status = 'active' AND superseded = 0 AND last_seen_at < ? AND ${where}`;
     const twice = store.all<{ id: number; missed_at: number }>(
       `SELECT id, missed_at FROM listings WHERE ${cond} AND missed_at IS NOT NULL AND missed_at < ?`,
@@ -430,82 +391,76 @@ export class Collector {
     return twice.length;
   }
 
-  /**
-   * One brand (optionally limited to a year range): every page of its search results. With `check`, its active cars
-   * that didn't show up get a removal check (a detail request each); the sweep counts misses instead (see `missed`).
-   */
-  async sweepRange(brand: string, years: [number, number] | null, prio: number, started: number, check: boolean): Promise<number> {
+  async sweepRange(brand: string, years: [number, number] | null, prio: number, started: number, checkRemovals: boolean): Promise<number> {
     const params: Record<string, string | number> = { brand };
     if (years) Object.assign(params, { yearFrom: years[0], yearTo: years[1] });
     const first = await this.pa.search(params, 1, prio);
     if (first.total > MAX_PARTITION) {
-      const [from, to] = years ?? [1900, localParts(this.d.clock()).y + 1];
+      const [from, to] = years ?? [1900, localParts(this.deps.clock()).y + 1];
       if (from < to) {
-        let n = 0;
-        for (const half of splitYears(from, to)) n += await this.sweepRange(brand, half, prio, started, check);
-        return n;
+        let seen = 0;
+        for (const half of splitYears(from, to)) seen += await this.sweepRange(brand, half, prio, started, checkRemovals);
+        return seen;
       }
     }
-    let n = this.take(first.items);
+    let seen = this.ingestSummaries(first.items);
     for (let page = 2; page <= first.pageCount; page++) {
       if (this.stopped) throw new ClosedError();
       const next = await this.pa.search(params, page, prio);
       if (!next.items.length) break;
-      n += this.take(next.items);
+      seen += this.ingestSummaries(next.items);
     }
-    if (!check) return n;
+    if (!checkRemovals) return seen;
     const yearCond = years ? 'AND year BETWEEN ? AND ?' : '';
-    this.d.store.run(
+    this.deps.store.run(
       `UPDATE listings SET check_removed = 1
        WHERE brand = ? ${yearCond} AND status = 'active' AND superseded = 0 AND last_seen_at < ? AND check_removed = 0`,
       brand,
       ...(years ?? []),
       started,
     );
-    return n;
+    return seen;
   }
 
-  private take(items: Record<string, unknown>[]): number {
-    let n = 0;
+  private ingestSummaries(items: Record<string, unknown>[]): number {
+    let seen = 0;
     for (const raw of items) {
-      const s = fromSummary(raw);
-      if (!s) continue;
-      this.d.ingest.upsertSummary(s, 'sweep');
-      n++;
+      const summary = fromSummary(raw);
+      if (!summary) continue;
+      this.deps.ingest.upsertSummary(summary, 'sweep');
+      seen++;
     }
-    return n;
+    return seen;
   }
 
-  /**
-   * Hourly: favorites and saved-search matches, per brand and year, by whichever is cheaper: their detail pages one by
-   * one, or the brand-and-year search pages (25 cars per request).
-   */
   async watched(): Promise<string> {
-    const { store } = this.d;
-    const started = this.d.clock();
+    const { store } = this.deps;
+    const started = this.deps.clock();
     const groups = new Map<string, { brand: string; year: number | null; ids: number[] }>();
-    for (const w of this.d.watched()) {
-      const key = `${w.brand}|${w.year}`;
-      let g = groups.get(key);
-      if (!g) groups.set(key, (g = { brand: w.brand, year: w.year, ids: [] }));
-      g.ids.push(w.id);
+    for (const { id, brand, year } of this.deps.watched()) {
+      const key = `${brand}|${year}`;
+      const group = groups.get(key);
+      if (group) group.ids.push(id);
+      else groups.set(key, { brand, year, ids: [id] });
     }
     let budget = WATCHED_BUDGET;
     let checked = 0;
-    for (const g of [...groups.values()].sort((a, b) => a.ids.length - b.ids.length)) {
+    const smallestFirst = [...groups.values()].sort((a, b) => a.ids.length - b.ids.length);
+    for (const { brand, year, ids } of smallestFirst) {
       if (this.stopped || budget <= 0) break;
       const total = store.get<{ n: number }>(
         "SELECT COUNT(*) AS n FROM listings WHERE brand = ? AND year IS ? AND status = 'active'",
-        g.brand,
-        g.year,
+        brand,
+        year,
       )!.n;
-      const pages = Math.ceil(total / PAGE);
-      if (g.year !== null && pages < g.ids.length) {
+      // A whole year can take fewer requests than checking each watched listing.
+      const pages = Math.ceil(total / PAGE_SIZE);
+      if (year !== null && pages < ids.length) {
         budget -= pages;
-        checked += await this.sweepRange(g.brand, [g.year, g.year], PRIO.urgent, started, true);
+        checked += await this.sweepRange(brand, [year, year], PRIO.urgent, started, true);
         continue;
       }
-      for (const id of g.ids) {
+      for (const id of ids) {
         if (this.stopped || budget-- <= 0) break;
         await this.checkDetail(id, PRIO.urgent);
         checked++;
@@ -514,40 +469,34 @@ export class Collector {
     return `${checked} provereno (${groups.size} grupa)`;
   }
 
-  // --- details --------------------------------------------------------------------------------------
-
-  /** Fetches a listing's details and applies them (or marks it removed). */
   async checkDetail(id: number, prio: number): Promise<void> {
-    const r = await this.pa.detail(id, prio);
-    if (r.kind === 'listing') {
-      const d = fromDetail(r.raw);
-      if (d) this.d.ingest.applyDetail(d, 'details');
-      else this.park(id);
-    } else if (r.kind === 'gone' || r.kind === 'removed') this.d.ingest.markRemoved(id);
-    // A draft answer: being edited or re-approved, so still listed. Try again on the next change.
+    const result = await this.pa.detail(id, prio);
+    if (result.kind === 'gone' || result.kind === 'removed') {
+      this.deps.ingest.markRemoved(id);
+      return;
+    }
+    // Drafts may be under review, not removed.
+    const detail = result.kind === 'listing' ? fromDetail(result.raw) : null;
+    if (detail) this.deps.ingest.applyDetail(detail, 'details');
     else this.park(id);
   }
 
-  /** Takes a listing off the details queue until it changes again (details_at 0: tried, nothing usable). */
+  // details_at = 0 means attempted, with no usable details. Only a change should requeue it.
   private park(id: number): void {
     this.failures.delete(id);
-    this.d.store.run(
+    this.deps.store.run(
       'UPDATE listings SET details_stale = 0, check_removed = 0, details_at = COALESCE(details_at, 0), last_seen_at = ?, missed_at = NULL WHERE id = ?',
-      this.d.clock(),
+      this.deps.clock(),
       id,
     );
   }
 
-  /** Listings whose detail request keeps failing on its own (not PA as a whole); parked after a few tries. */
-  private readonly failures = new Map<number, number>();
-
-  /** The next listing that needs its details: removal checks and changed listings first, then the backfill (newest first). */
   nextDetailTask(): { id: number; prio: number } | null {
-    const urgent = this.d.store.get<{ id: number }>(
+    const urgent = this.deps.store.get<{ id: number }>(
       'SELECT id FROM listings WHERE details_stale = 1 OR check_removed = 1 ORDER BY check_removed DESC, id DESC LIMIT 1',
     );
     if (urgent) return { id: urgent.id, prio: PRIO.urgent };
-    const backfill = this.d.store.get<{ id: number }>(
+    const backfill = this.deps.store.get<{ id: number }>(
       "SELECT id FROM listings WHERE details_at IS NULL AND status = 'active' ORDER BY id DESC LIMIT 1",
     );
     return backfill ? { id: backfill.id, prio: PRIO.backfill } : null;
@@ -575,8 +524,8 @@ export class Collector {
         await this.sleep(30_000);
         continue;
       }
-      // The backfill waits while a sweep runs (it would take every other request slot and double the sweep's time).
-      if (task.prio === PRIO.backfill && this.running.has('sweep')) {
+      // Backfilling would consume every other request slot during a sweep.
+      if (task.prio === PRIO.backfill && this.isRunning('sweep')) {
         await this.sleep(5000);
         continue;
       }
@@ -589,7 +538,7 @@ export class Collector {
         const attempts = (this.failures.get(task.id) ?? 0) + 1;
         this.failures.set(task.id, attempts);
         if (!(err instanceof PaError) || attempts >= 3) {
-          this.d.log('details failed for', task.id, err instanceof Error ? err.message : err);
+          this.deps.log('details failed for', task.id, err instanceof Error ? err.message : err);
           this.park(task.id);
         }
       }

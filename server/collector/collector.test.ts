@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DAY, HOUR } from '../../shared/time';
 import { Store } from '../db';
 import { T0, rawDetail, rawSummary } from '../testkit';
-import { Collector, MAX_PARTITION, splitYears, type Pa } from './collector';
+import { Collector, MAX_PARTITION, splitYears, type Pa, type WatchedListing } from './collector';
 import { Ingest } from './ingest';
 import { fromSummary } from './normalize';
 import { type Category, type DetailResult, PaClient, PaError, type Raw, type SearchPage } from './pa';
@@ -49,7 +49,7 @@ class FakePa implements Pa {
   }
 }
 
-function setup() {
+function setup(watched: WatchedListing[] = []) {
   const store = new Store(':memory:');
   const now = { t: T0 };
   const pa = new FakePa();
@@ -63,7 +63,7 @@ function setup() {
     throttle: { pause: () => {}, close: () => {} },
     clock: () => now.t,
     log: () => {},
-    watched: () => [],
+    watched: () => watched,
     probeIntervalMs: 60_000,
     onAlarm: (k) => alarms.push(k),
     event: (k) => events.push(k),
@@ -80,16 +80,13 @@ describe('probe', () => {
     t.pa.drafts.add(102);
     t.pa.parts.add(103);
     t.pa.cars.set(104, rawDetail({ id: 104 }));
-    // 105.. are not allocated yet.
     const info = await t.collector.probe();
     expect(info).toContain('2 novih automobila');
-    expect(t.store.all('SELECT id FROM listings ORDER BY id').map((r) => (r as { id: number }).id)).toEqual([100, 104]);
+    expect(t.store.all('SELECT id FROM listings ORDER BY id')).toEqual([{ id: 100 }, { id: 104 }]);
     expect(t.store.get('SELECT id FROM drafts')).toEqual({ id: 102 });
-    // The trailing misses are probed again next time, from right after the last hit.
     expect(t.store.kvGet('probe.cursor')).toBe(105);
-    // Parts are asked about first; the car endpoint only for ids that aren't parts.
     expect(t.pa.calls.slice(0, 4)).toEqual(['auto-part:100', 'car:100', 'auto-part:101', 'auto-part:102']);
-    expect(t.pa.calls.filter((c) => c.startsWith('car:'))).toHaveLength(11 - 2);
+    expect(t.pa.calls.filter((c) => c.startsWith('car:'))).toHaveLength(9);
   });
 
   it('keeps going past a gap of other categories when newer cars are known to exist', async () => {
@@ -158,7 +155,6 @@ describe('sweeps', () => {
     expect(t.pa.calls.some((c) => c.startsWith('car:'))).toBe(false);
     expect(t.store.get('SELECT status, check_removed, missed_at FROM listings WHERE id = 60000')).toEqual({ status: 'active', check_removed: 0, missed_at: T0 + 1000 });
     expect(t.store.get('SELECT COUNT(*) AS n FROM listings WHERE missed_at IS NOT NULL')).toEqual({ n: 1 });
-    // The first full sweep sets the baseline and the probe cursor.
     expect(t.store.kvGet('collector.baselineAt')).toBe(T0 + 1000);
     expect(t.store.kvGet('probe.cursor')).toBe(60001);
   });
@@ -176,7 +172,6 @@ describe('sweeps', () => {
     }
     expect(swept.slice(0, 3).flat().sort()).toEqual(brands);
     expect(swept.slice(0, 3).every((n) => n.length === 2)).toBe(true);
-    // The same parts again from the fourth night on.
     expect(swept[3]).toEqual(swept[0]);
   });
 
@@ -197,7 +192,6 @@ describe('sweeps', () => {
       { id: 2, status: 'active', missed_at: firstMiss },
       { id: 3, status: 'active', missed_at: firstMiss },
     ]);
-    // Car 3 turns up again (e.g. it was bumped between two pages), car 2 doesn't.
     t.pa.listings.push(rawSummary({ id: '3' }));
     expect(await night()).toContain('1 uklonjeno');
     expect(t.store.get('SELECT status, removed_at FROM listings WHERE id = 2')).toEqual({ status: 'removed', removed_at: firstMiss });
@@ -224,6 +218,26 @@ describe('sweeps', () => {
 });
 
 describe('details and health', () => {
+  it('groups watched cars by year when a search costs fewer requests than individual checks', async () => {
+    const watched = [
+      { id: 1, brand: 'Volkswagen', year: 2015 },
+      { id: 2, brand: 'Volkswagen', year: 2015 },
+      { id: 3, brand: 'Volkswagen', year: 2016 },
+    ];
+    const t = setup(watched);
+    for (const car of watched) t.ingest.upsertSummary(fromSummary(rawSummary(car))!, 'sweep');
+    t.pa.listings = [rawSummary(watched[0])];
+    t.pa.cars.set(3, rawDetail(watched[2]));
+    t.now.t += 1000;
+
+    await t.collector.watched();
+
+    expect(t.pa.calls).toEqual(['car:3', expect.stringMatching(/^search:/)]);
+    expect(t.ingest.listing(3)?.details_at).toBe(t.now.t);
+    expect(t.ingest.listing(1)?.check_removed).toBe(0);
+    expect(t.ingest.listing(2)).toMatchObject({ status: 'active', check_removed: 1 });
+  });
+
   it('removes a listing that is gone, and queues removal checks before the backfill', async () => {
     const t = setup();
     t.ingest.upsertSummary(fromSummary(rawSummary({ id: '700' }))!, 'sweep');
@@ -233,7 +247,6 @@ describe('details and health', () => {
     await t.collector.checkDetail(700, 1);
     expect(t.store.get('SELECT status FROM listings WHERE id = 700')).toEqual({ status: 'removed' });
     expect(t.collector.nextDetailTask()).toEqual({ id: 701, prio: 3 });
-    // A listing PA took down answers like a draft (403 with a status), but with its own status.
     t.pa.removed.add(701);
     await t.collector.checkDetail(701, 3);
     expect(t.store.get('SELECT status FROM listings WHERE id = 701')).toEqual({ status: 'removed' });
@@ -286,7 +299,6 @@ describe('details and health', () => {
     await t.collector.run('probe');
     expect(t.alarms).toEqual(['blocked', 'recovered']);
     expect(t.collector.healthState.state).toBe('ok');
-    // The timeline has each change of state once, not every retry.
     expect(t.events).toEqual(['backoff', 'recovered', 'backoff', 'job_failed', 'alarm', 'job_failed', 'recovered']);
   });
 
