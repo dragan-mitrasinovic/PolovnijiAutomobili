@@ -85,7 +85,7 @@ async function call(ctx: Ctx, method: string, path: string, body?: unknown, o: {
   } catch {
     // not JSON
   }
-  return { status: res.status, json: json as never, text, headers: res.headers };
+  return { status: res.status, json, text, headers: res.headers };
 }
 
 /** Signs in through Google (the first one with the setup token becomes admin); returns the session cookie. */
@@ -210,7 +210,44 @@ describe('using the app', () => {
     expect(((await call(ctx, 'GET', '/api/favorites', undefined, { cookie: ana })).json as unknown[]).length).toBe(1);
     expect(((await call(ctx, 'GET', '/api/hidden', undefined, { cookie: ana })).json as { id: number }[]).map((c) => c.id)).toEqual([102]);
     expect((await call(ctx, 'GET', '/api/listings/999', undefined, { cookie: ana })).status).toBe(404);
-    expect(((await call(ctx, 'GET', '/api/compare?ids=101,102,abc', undefined, { cookie: ana })).json as unknown[]).length).toBe(2);
+  });
+
+  it('keeps comparison order and repeated IDs while skipping invalid and missing listings', async () => {
+    const result = await call(ctx, 'GET', '/api/compare?ids=102,abc,999,101,102', undefined, { cookie: ana });
+    expect(result.json).toMatchObject([{ id: 102 }, { id: 101 }, { id: 102 }]);
+  });
+
+  it('opens a repost from the original link with the full history and personal note', async () => {
+    await call(ctx, 'PUT', '/api/listings/101/note', { text: 'pozvati' }, { cookie: ana });
+    ctx.now.t += DAY;
+    const original = ctx.ingest.markRemoved(101)!;
+    ctx.now.t += DAY;
+    const repost = rawDetail({ id: 103, chassisNumber: original.vin, price: 6500, publishDate: '2026-11-30 12:00:00' });
+    ctx.ingest.applyDetail(fromDetail(repost)!, 'probe');
+
+    const result = await call(ctx, 'GET', '/api/listings/101', undefined, { cookie: ana });
+    expect(result.json).toMatchObject({
+      id: 103,
+      vehicleId: 101,
+      note: 'pozvati',
+      previous: [{ id: 101, status: 'removed' }],
+      events: [
+        { listingId: 101, kind: 'posted' },
+        { listingId: 101, kind: 'removed' },
+        { listingId: 103, kind: 'posted' },
+        { listingId: 103, kind: 'reposted', oldValue: 7000, newValue: 6500 },
+      ],
+    });
+  });
+
+  it('pages through search and feed results without changing the total', async () => {
+    await call(ctx, 'POST', '/api/searches', { filters: {} }, { cookie: ana });
+    for (const path of ['/api/listings', '/api/feed']) {
+      const page = async (offset: number) => (await call(ctx, 'GET', `${path}?offset=${offset}&limit=1`, undefined, { cookie: ana })).json;
+      expect(await page(-1)).toMatchObject({ total: 2, items: [{ id: 102 }] });
+      expect(await page(1)).toMatchObject({ total: 2, items: [{ id: 101 }] });
+      expect(await page(2)).toMatchObject({ total: 2, items: [] });
+    }
   });
 
   it('edits a saved search; after new filters only cars that appear from then on alert', async () => {
