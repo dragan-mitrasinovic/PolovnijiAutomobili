@@ -1,4 +1,4 @@
-/** Priorities for requests to PA: lower goes first. */
+// Lower numbers run first, FIFO within a priority.
 export const PRIO = { probe: 0, urgent: 1, sweep: 2, backfill: 3 } as const;
 
 interface Waiter {
@@ -14,10 +14,6 @@ export class ClosedError extends Error {
   }
 }
 
-/**
- * Lets one request through at a time, at least `intervalMs` apart, most urgent first (first come, first served within a
- * priority). `pause` holds everything (backoff after errors).
- */
 export class Throttle {
   private waiters: Waiter[] = [];
   private nextAt = 0;

@@ -1,16 +1,14 @@
 import { DAY } from '../../shared/time';
 import { browserGet } from './http';
-import { type Throttle } from './throttle';
+import type { Throttle } from './throttle';
 
 export const WWW = 'https://www.polovniautomobili.com';
 export const CORE = 'https://core.polovniautomobili.com';
-/** User agent sent with every request to PA. */
 export const USER_AGENT =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
 export type Raw = Record<string, unknown>;
 
-/** Something went wrong talking to PA; `blocked` means it refused the request (403, rate limit), so back off. */
 export class PaError extends Error {
   constructor(
     message: string,
@@ -23,7 +21,7 @@ export class PaError extends Error {
 
 export type DetailResult = { kind: 'listing'; raw: Raw } | { kind: 'draft' } | { kind: 'removed' } | { kind: 'gone' };
 
-/** A listing PA took down (sold, expired, deleted) answers 403 with one of these; any other status is a draft. */
+// PA returns 403 for both removed listings and unpublished drafts.
 const REMOVED_STATUSES = new Set(['deleted', 'inactive']);
 
 export interface SearchPage {
@@ -33,25 +31,20 @@ export interface SearchPage {
   brands: string[];
 }
 
-/** PA categories in its detail API that matter here: cars, and auto parts (to tell the ID counter's frontier apart). */
 export type Category = 'car' | 'auto-part';
 
 export type FetchLike = (url: string, headers: Record<string, string>, timeoutMs: number) => Promise<Response>;
 
-/** How a request to PA went: answered (any normal answer, 404 and a listing's 403 too), refused, 5xx, or no answer. */
 export type PaOutcome = 'ok' | 'refused' | 'server_error' | 'network_error';
 
-/** What a refusal looked like: enough to tell rate limiting in front of PA from PA itself saying no. */
 export interface PaRefusal {
   status: number;
   url: string;
   server: string | null;
   cfRay: string | null;
-  /** Cloudflare's `cf-mitigated` header ("challenge" when it wants a browser check). */
   cfMitigated: string | null;
   retryAfter: string | null;
   contentType: string | null;
-  /** The page title, or the start of the body (emails removed). */
   body: string;
 }
 
@@ -59,13 +52,12 @@ export type PaObserver = (r: { outcome: PaOutcome; ms: number; refusal?: PaRefus
 
 const EMAIL = /[^\s"'<>@]+@[^\s"'<>@]+\.[a-z]{2,}/gi;
 
-/** A summary of a response's body for the refusal record: the HTML title, or the first 160 characters. */
 export function bodyGist(text: string): string {
   const title = /<title[^>]*>([^<]*)<\/title>/i.exec(text)?.[1];
   return (title ?? text).replace(EMAIL, '[email]').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
-/** Whether PA refused the request; a listing's 403 (with its status) is an answer, not a refusal. */
+// A 403 with a listing status is a valid answer, not a provider failure.
 async function refusalOf(res: Response, url: string): Promise<PaRefusal | undefined> {
   const h = res.headers;
   if (res.status !== 403 && res.status !== 429 && !h.get('cf-mitigated')) return undefined;
@@ -90,7 +82,6 @@ async function refusalOf(res: Response, url: string): Promise<PaRefusal | undefi
   };
 }
 
-/** All requests to polovniautomobili.com go through here, one at a time via the throttle. */
 export class PaClient {
   private buildId: string | null = null;
   private counter = { day: '', n: 0 };
@@ -115,14 +106,13 @@ export class PaClient {
     return new Date(this.clock()).toISOString().slice(0, 10);
   }
 
-  /** Requests made today (UTC day). */
   get requestsToday(): number {
     return this.counter.day === this.dayOf() ? this.counter.n : 0;
   }
 
   private async request(url: string, prio: number): Promise<Response> {
     await this.throttle.acquire(prio);
-    // Over the daily limit: everything waits until the next UTC midnight, then goes in priority order.
+    // The daily budget resets at midnight UTC, not local midnight.
     while (this.dailyLimit > 0 && this.requestsToday >= this.dailyLimit) {
       const until = (Math.floor(this.clock() / DAY) + 1) * DAY;
       if (this.limitedDay !== this.dayOf()) {
@@ -156,12 +146,11 @@ export class PaClient {
     return res;
   }
 
-  /** Telemetry must never break the collector. */
   private observe(r: Parameters<PaObserver>[0]): void {
     try {
       this.observer?.(r);
     } catch {
-      // ignored
+      // Telemetry must not interrupt collection.
     }
   }
 
@@ -181,10 +170,6 @@ export class PaClient {
     throw new PaError(`${what}: HTTP ${res.status}`, res.status, res.status === 403 || res.status === 429 || res.status === 503);
   }
 
-  /**
-   * One listing. A car still being written or waiting for approval answers 403 with its status (and the seller's
-   * email, which is dropped right here); anything that isn't a listing of this category answers 404.
-   */
   async detail(id: number, prio: number, category: Category = 'car'): Promise<DetailResult> {
     const res = await this.request(`${CORE}/api/v1/classifieds/${category}/${id}`, prio);
     const body = await PaClient.json(res);
@@ -194,7 +179,6 @@ export class PaClient {
     return PaClient.fail(res, `detail ${category}/${id}`);
   }
 
-  /** The search results page as JSON (Next.js data route). `params` use PA's own names (brand, yearFrom, ...). */
   async search(params: Record<string, string | number>, page: number, prio: number): Promise<SearchPage> {
     if (!this.buildId) await this.refreshBuildId(prio);
     for (let attempt = 0; ; attempt++) {
@@ -221,7 +205,7 @@ export class PaClient {
     }
   }
 
-  /** Next.js changes the data route's build id on every PA deploy; the home page has the current one. */
+  // A PA deploy invalidates the cached Next.js data URL.
   async refreshBuildId(prio: number): Promise<string> {
     const res = await this.request(`${WWW}/`, prio);
     if (res.status !== 200) return PaClient.fail(res, 'home page');
@@ -232,7 +216,6 @@ export class PaClient {
     return id;
   }
 
-  /** The newest car sitemap (PA lists every car there, newest ids in the last file, updated about hourly). */
   async latestCarSitemapIds(prio: number): Promise<number[]> {
     const index = await this.request(`${WWW}/sitemap/sitemapindex.xml`, prio);
     if (index.status !== 200) return PaClient.fail(index, 'sitemap index');
@@ -240,7 +223,7 @@ export class PaClient {
       .map((m) => ({ url: m[1]!, n: Number(m[2]) }))
       .sort((a, b) => b.n - a.n);
     if (!files.length) throw new PaError('no car sitemap in the index', 200, false);
-    // Only the last file: the others are ~9 MB each, and the nightly sweep catches anything this misses.
+    // The last file has the newest IDs. Sweeps cover older gaps.
     const res = await this.request(files[0]!.url, prio);
     if (res.status !== 200) return PaClient.fail(res, 'car sitemap');
     return [...(await res.text()).matchAll(/\/auto-oglasi\/(\d+)\//g)].map((m) => Number(m[1]));

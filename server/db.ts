@@ -288,7 +288,6 @@ export class Store {
     }
   }
 
-  /** A prepared statement, cached by its SQL text. */
   q(sql: string): StatementSync {
     let s = this.cache.get(sql);
     if (!s) this.cache.set(sql, (s = this.db.prepare(sql)));
@@ -303,7 +302,6 @@ export class Store {
     return this.q(sql).all(...params) as T[];
   }
 
-  /** Runs a statement; returns the number of changed rows and the last inserted row id. */
   run(sql: string, ...params: SQLInputValue[]): { changes: number; id: number } {
     let s = this.writes.get(sql);
     if (!s) {
@@ -315,7 +313,7 @@ export class Store {
     return { changes: Number(r.changes), id: Number(r.lastInsertRowid) };
   }
 
-  /** Runs `fn` in one transaction (all or nothing). Nested calls join the outer transaction. */
+  /** Nested calls join the outer transaction. */
   transaction<T>(fn: () => T): T {
     if (this.depth > 0) return fn();
     this.db.exec('BEGIN IMMEDIATE');
@@ -341,7 +339,6 @@ export class Store {
     this.run('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
   }
 
-  /** Consistent snapshot of the live database (safe while it is in use). */
   backupTo(file: string): void {
     this.db.prepare('VACUUM INTO ?').run(file);
   }

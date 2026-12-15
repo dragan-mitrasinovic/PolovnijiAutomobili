@@ -2,10 +2,10 @@ import { cityCoords } from '../shared/geo';
 import { fold } from '../shared/text';
 import placesData from './places.json';
 
-/** Every populated place in Serbia and Kosovo (GeoNames, CC BY 4.0), keyed by folded name; see scripts/gen-places.mjs. */
-const PLACES = placesData as unknown as Record<string, [number, number]>;
+// GeoNames (CC BY 4.0), indexed by folded name. See scripts/gen-places.mjs.
+const PLACES: Record<string, number[] | undefined> = placesData;
 
-/** Neighborhoods and villages GeoNames doesn't list as populated places, mapped to the nearest place it does. */
+// Neighborhoods without a separate GeoNames entry use the nearest town.
 const ALIASES: Record<string, string> = {
   'petlovo brdo': 'rakovica',
   'bezanijska kosa': 'novi beograd',
@@ -15,10 +15,6 @@ const ALIASES: Record<string, string> = {
   'zemun polje': 'zemun',
 };
 
-/**
- * Coordinates for a listing's place: PA's own city list first, then GeoNames. "Beograd (Zemun)" tries Zemun, then
- * Beograd.
- */
 export function placeCoords(name: string | null | undefined): { lat: number; lon: number } | null {
   if (!name) return null;
   const inner = /\(([^)]+)\)/.exec(name)?.[1];

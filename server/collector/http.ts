@@ -3,10 +3,7 @@ import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 
 const agent = new https.Agent({ keepAlive: true, maxSockets: 2 });
 
-/**
- * A GET over node:https with the headers in the order given, Host first (fetch/undici and plain http.request put it
- * last), and the response decompressed.
- */
+// Set Host explicitly to keep it first in the request headers.
 export function browserGet(url: string, headers: Record<string, string>, timeoutMs: number): Promise<Response> {
   const u = new URL(url);
   return new Promise((resolve, reject) => {

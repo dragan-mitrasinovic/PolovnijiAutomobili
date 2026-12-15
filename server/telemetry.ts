@@ -3,14 +3,25 @@ import type { CollectorEventDTO, CollectorEventKind, TelemetryBucketDTO, Telemet
 import type { PaOutcome, PaRefusal } from './collector/pa';
 import type { Store } from './db';
 
-/** Hourly counts and events older than this are dropped. */
 export const TELEMETRY_KEEP = 90 * DAY;
-/** At most one refusal is recorded with its details per this long (the backoff spaces them out anyway). */
-const REFUSAL_EVERY = 30_000;
+const REFUSAL_INTERVAL_MS = 30_000;
 
-const COLUMN: Record<Exclude<PaOutcome, 'ok'>, string> = { refused: 'refused', server_error: 'server_errors', network_error: 'network_errors' };
+interface Sums {
+  requests: number;
+  refused: number;
+  server_errors: number;
+  network_errors: number;
+  latency_ms: number;
+  new_cars: number;
+  backoff_min: number;
+  paused_min: number;
+}
 
-type Sums = { requests: number; refused: number; server_errors: number; network_errors: number; latency_ms: number; new_cars: number; backoff_min: number; paused_min: number };
+const COLUMN: Record<Exclude<PaOutcome, 'ok'>, keyof Sums> = {
+  refused: 'refused',
+  server_error: 'server_errors',
+  network_error: 'network_errors',
+};
 
 const SUMS = `COALESCE(SUM(requests), 0) AS requests, COALESCE(SUM(refused), 0) AS refused, COALESCE(SUM(server_errors), 0) AS server_errors,
   COALESCE(SUM(network_errors), 0) AS network_errors, COALESCE(SUM(latency_ms), 0) AS latency_ms, COALESCE(SUM(new_cars), 0) AS new_cars,
@@ -29,7 +40,6 @@ function counts(s: Sums): TelemetryCountsDTO {
   };
 }
 
-/** One line about a refusal, for the timeline and the alarm email. */
 export function describeRefusal(r: PaRefusal): string {
   let path = r.url;
   try {
@@ -52,10 +62,6 @@ export function describeRefusal(r: PaRefusal): string {
     .join(' · ');
 }
 
-/**
- * What the collector did, kept in the database so it survives restarts and redeploys: requests to PA per hour by
- * outcome (with response times, new cars, and minutes in backoff or paused), and a timeline of events.
- */
 export class Telemetry {
   private lastRefusalAt = 0;
 
@@ -64,7 +70,7 @@ export class Telemetry {
     private readonly clock: () => number,
   ) {}
 
-  private add(column: string, n: number, at = this.clock()): void {
+  private add(column: keyof Sums, n: number, at = this.clock()): void {
     this.store.run(
       `INSERT INTO pa_hourly (hour, ${column}) VALUES (?, ?) ON CONFLICT (hour) DO UPDATE SET ${column} = ${column} + excluded.${column}`,
       Math.floor(at / HOUR) * HOUR,
@@ -72,7 +78,6 @@ export class Telemetry {
     );
   }
 
-  /** One request to PA and how it went. */
   request(outcome: PaOutcome, ms: number, refusal?: PaRefusal): void {
     const now = this.clock();
     const col = outcome === 'ok' ? null : COLUMN[outcome];
@@ -82,7 +87,7 @@ export class Telemetry {
       Math.floor(now / HOUR) * HOUR,
       Math.max(0, Math.round(ms)),
     );
-    if (refusal && now - this.lastRefusalAt >= REFUSAL_EVERY) {
+    if (refusal && now - this.lastRefusalAt >= REFUSAL_INTERVAL_MS) {
       this.lastRefusalAt = now;
       this.event('refused', describeRefusal(refusal));
     }
@@ -92,7 +97,7 @@ export class Telemetry {
     if (n > 0) this.add('new_cars', n);
   }
 
-  /** Called every minute: counts the minute as spent in backoff or paused. */
+  /** One sample represents one minute. */
   sample(state: 'running' | 'backoff' | 'paused'): void {
     if (state !== 'running') this.add(state === 'backoff' ? 'backoff_min' : 'paused_min', 1);
   }
@@ -110,7 +115,6 @@ export class Telemetry {
     return counts(this.store.get<Sums>(`SELECT ${SUMS} FROM pa_hourly WHERE hour >= ?`, Math.floor(since / HOUR) * HOUR)!);
   }
 
-  /** The last `days` days in hourly buckets (6-hour ones beyond a week), with the events in that time. */
   report(days: number): TelemetryDTO {
     const now = this.clock();
     const bucketMs = days > 7 ? 6 * HOUR : HOUR;

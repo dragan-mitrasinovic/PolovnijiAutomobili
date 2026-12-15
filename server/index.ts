@@ -17,7 +17,7 @@ import { Telemetry } from './telemetry';
 import { VERSION } from './version';
 import { HOUR, MINUTE, localParts } from '../shared/time';
 
-/** UTC, to the second: Coolify's log view has no timestamps of its own. */
+// Coolify doesn't add timestamps.
 const stamp = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const log = (...args: unknown[]) => console.log(stamp(), '[polovnijiautomobili]', ...args);
 const logError = (...args: unknown[]) => console.error(stamp(), '[polovnijiautomobili]', ...args);
@@ -30,7 +30,7 @@ const store = new Store(config.dbPath, {
   },
 });
 
-// Signs unsubscribe links; generated once and kept in the database.
+// Unsubscribe links need to survive restarts.
 let secret = store.kvGet<string>('secret');
 if (!secret) {
   secret = randomBytes(32).toString('base64url');
@@ -65,13 +65,11 @@ const pa = new PaClient(throttle, undefined, {
   },
 });
 
-/** "14:00" in Belgrade. */
 const hhmm = (ms: number) => {
   const p = localParts(ms);
   return `${String(p.h).padStart(2, '0')}:${String(p.mi).padStart(2, '0')}`;
 };
 
-/** What the admins need to judge a refusal: the last error, the numbers since the previous full hour, the last refusal. */
 function blockedReport(lastError: string): string {
   const start = Math.floor((clock() - HOUR) / HOUR) * HOUR;
   const t = telemetry.since(start);
@@ -142,7 +140,6 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
 collector?.start();
 mailer.start();
 
-/** An hourly summary in the log, so the sync's progress can be followed without signing in (e.g. in Coolify). */
 function logStatus(): void {
   if (!collector) return;
   const n = (sql: string) => store.get<{ n: number }>(sql)!.n;
@@ -168,7 +165,6 @@ function logStatus(): void {
 setTimeout(logStatus, 60_000).unref();
 setInterval(logStatus, HOUR).unref();
 
-// Minutes in backoff or paused, for the admin page's history.
 setInterval(() => {
   if (collector) telemetry.sample(collector.paused ? 'paused' : collector.healthState.state === 'backoff' ? 'backoff' : 'running');
 }, MINUTE).unref();
@@ -180,7 +176,7 @@ function housekeeping(): void {
   store.run('DELETE FROM notifications WHERE created_at < ?', clock() - 365 * 24 * HOUR);
 }
 
-// The host backs up the disk; the app only snapshots right before a schema migration (see backup.ts).
+// The host now handles daily backups.
 if (config.backupDir) {
   const removed = removeDailyBackups(config.backupDir);
   if (removed) log(`removed ${removed} daily backup(s) from older versions`);
@@ -206,7 +202,7 @@ function shutdown(signal: string): void {
     process.exit(0);
   }, 3000).unref();
 }
-// A bug in a background job must not take the web app down with it.
+
 process.on('unhandledRejection', (err) => logError('unhandled rejection', err));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));

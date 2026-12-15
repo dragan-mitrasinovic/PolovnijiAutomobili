@@ -1,4 +1,3 @@
-// Test helpers: PA-shaped raw listings (made up, no real people) and an in-memory app.
 import type { Raw } from './collector/pa';
 
 export const T0 = Date.UTC(2026, 10, 28, 11, 0); // 12:00 in Belgrade
@@ -6,7 +5,6 @@ export const T0 = Date.UTC(2026, 10, 28, 11, 0); // 12:00 in Belgrade
 let nextId = 31_000_000;
 export const newId = () => ++nextId;
 
-/** A search result item as PA returns it. */
 export function rawSummary(o: Raw = {}): Raw {
   return {
     id: String(o.id ?? newId()),
@@ -39,7 +37,6 @@ export function rawSummary(o: Raw = {}): Raw {
   };
 }
 
-/** A listing's detail page as PA returns it (with the owner block the app must drop). */
 export function rawDetail(o: Raw = {}): Raw {
   const id = Number(o.id ?? newId());
   return {
@@ -47,7 +44,7 @@ export function rawDetail(o: Raw = {}): Raw {
     model: 'Golf 7',
     mark: '1.6 TDI',
     chassis: 'Hečbek',
-    // Unique per car (the same VIN on two listings means one car posted twice).
+    // Distinct VINs keep fixtures from being merged as reposts.
     chassisNumber: `WVWZZZAUZFW${String(id).padStart(6, '0').slice(-6)}`,
     engineVolume: 1598,
     fuel: 'Dizel',

@@ -2,30 +2,25 @@ export interface Config {
   port: number;
   host: string;
   dbPath: string;
-  /** Where pre-migration snapshots go; null disables them. */
   backupDir: string | null;
-  /** Read the client IP from X-Forwarded-For when the request comes from a reverse proxy on a loopback or private address. */
+  /** Only trust forwarding headers from private or loopback peers. */
   trustProxy: boolean;
   maxStreams: number;
   maxStreamsPerIp: number;
-  /** Built web app to serve (static files with SPA fallback); null serves the API only. */
+  /** Null serves the API only. */
   staticDir: string | null;
-  /** Where the app is reachable; used in emails and invite links. */
   publicUrl: string;
   googleClientId: string | null;
-  /** The first Google account to sign in with `?setup=<token>` becomes the admin (only while there is none). */
+  /** Valid only until the first admin signs in. */
   adminSetupToken: string | null;
   resendApiKey: string | null;
   mailFrom: string;
-  /** Sign in without Google, only from this machine (never set in production). */
+  /** Local development only. Never enable in production. */
   devLogin: boolean;
-  /** Run the polovniautomobili.com collector (off in tests and for UI-only development). */
   collector: boolean;
-  /** Minimum pause between two requests to polovniautomobili.com. */
   paIntervalMs: number;
-  /** Requests to polovniautomobili.com per UTC day; past it, everything waits for midnight. 0: no limit. */
+  /** Requests per UTC day; zero means unlimited. */
   paDailyLimit: number;
-  /** How often new listing IDs are probed. */
   probeIntervalMs: number;
 }
 

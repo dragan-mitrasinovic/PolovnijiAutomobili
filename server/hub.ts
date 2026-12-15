@@ -4,15 +4,13 @@ import type { StreamMessage } from '../shared/types';
 interface Client {
   id: number;
   ip: string;
-  /** null: not signed in (gets only hello/ping, nothing about listings or people). */
   userId: number | null;
   res: ServerResponse;
 }
 
-/** Drop clients that stop reading instead of buffering for them forever. */
+// Disconnect slow readers rather than buffer indefinitely.
 const MAX_BUFFERED_BYTES = 1 << 20;
 
-/** Server-Sent Events: tells open apps about new cars and new inbox items. */
 export class Hub {
   private readonly clients = new Map<number, Client>();
   private nextId = 1;
@@ -57,7 +55,7 @@ export class Hub {
     for (const c of [...this.clients.values()]) if (c.userId === userId) this.write(c, data);
   }
 
-  /** Signed-in clients hear that new cars arrived, batched (a sweep can add hundreds in a minute). */
+  // A sweep can add hundreds of listings in one minute.
   listingsAdded(count: number): void {
     this.added += count;
     if (this.addedTimer) return;
@@ -96,7 +94,6 @@ export class Hub {
   }
 }
 
-/** JSON never contains raw newlines, so every message is a single `data:` line. */
 function frame(msg: StreamMessage): string {
   return `data: ${JSON.stringify(msg)}\n\n`;
 }

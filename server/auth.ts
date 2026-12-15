@@ -1,13 +1,10 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as verifySignature, type KeyObject, type webcrypto } from 'node:crypto';
-
-type JsonWebKey = webcrypto.JsonWebKey;
 import { DAY } from '../shared/time';
 import type { MeDTO, Role } from '../shared/types';
 import type { Store } from './db';
 
 export const SESSION_COOKIE = 'pa_session';
 export const SESSION_TTL = 365 * DAY;
-/** Sessions are extended at most once a day (sliding expiry). */
 const RENEW_AFTER = DAY;
 export const INVITE_TTL = 7 * DAY;
 
@@ -40,8 +37,6 @@ export function toMe(u: UserRow): MeDTO {
   };
 }
 
-// --- Google ID tokens ------------------------------------------------------------------------------
-
 export interface GoogleIdentity {
   sub: string;
   email: string;
@@ -53,21 +48,19 @@ export class AuthError extends Error {}
 const GOOGLE_ISSUERS = new Set(['accounts.google.com', 'https://accounts.google.com']);
 const JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 
-export type JwksFetch = () => Promise<{ keys: (JsonWebKey & { kid?: string })[]; maxAgeMs: number }>;
+type SigningKey = webcrypto.JsonWebKey & { kid?: string };
+export type JwksFetch = () => Promise<{ keys: SigningKey[]; maxAgeMs: number }>;
 
 const fetchGoogleJwks: JwksFetch = async () => {
   const res = await fetch(JWKS_URL, { signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`Google JWKS: HTTP ${res.status}`);
   const maxAge = /max-age=(\d+)/.exec(res.headers.get('cache-control') ?? '')?.[1];
-  return { keys: ((await res.json()) as { keys: (JsonWebKey & { kid?: string })[] }).keys, maxAgeMs: (Number(maxAge) || 3600) * 1000 };
+  const { keys } = (await res.json()) as { keys: SigningKey[] };
+  return { keys, maxAgeMs: (Number(maxAge) || 3600) * 1000 };
 };
 
 const b64json = (part: string) => JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) as Record<string, unknown>;
 
-/**
- * Verifies a "Sign in with Google" ID token (a JWT signed by Google): signature against Google's published keys,
- * issuer, audience (our client ID), expiry, and a verified email. Only the client ID is needed, no secret.
- */
 export class GoogleVerifier {
   private keys = new Map<string, KeyObject>();
   private expiresAt = 0;
@@ -116,12 +109,10 @@ export class GoogleVerifier {
   }
 }
 
-// --- accounts, invites, sessions -------------------------------------------------------------------
-
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 export const newToken = () => randomBytes(32).toString('base64url');
 
-/** Google ignores dots and "+tags" in Gmail addresses, so a friend's invite matches however they type it. */
+// Only Gmail treats dots and plus tags as aliases here.
 export function canonicalEmail(email: string): string {
   const [local = '', domain = ''] = email.trim().toLowerCase().split('@');
   if (domain === 'gmail.com' || domain === 'googlemail.com') return `${local.split('+')[0]!.replace(/\./g, '')}@gmail.com`;
@@ -184,10 +175,6 @@ export class Accounts {
     return this.store.get<InviteRow>('SELECT * FROM invites WHERE id = ?', id)!;
   }
 
-  /**
-   * A verified Google identity signs in: an existing account by its Google id; otherwise a new account through an
-   * invite for exactly this email, or as the admin through the setup token while there is no admin yet.
-   */
   signIn(id: GoogleIdentity, opts: { invite?: string | null; setup?: string | null }): SignInResult {
     const now = this.clock();
     return this.store.transaction(() => {
@@ -211,7 +198,6 @@ export class Accounts {
     });
   }
 
-  /** Development only: sign in as a named local user (the first one becomes admin). */
   devSignIn(name: string): UserRow {
     const sub = `dev:${name.toLowerCase()}`;
     const existing = this.store.get<UserRow>('SELECT * FROM users WHERE google_sub = ?', sub);
@@ -219,7 +205,7 @@ export class Accounts {
     return this.createUser({ sub, email: `${name.toLowerCase().replace(/\W+/g, '')}@example.com`, name }, this.hasAdmin() ? 'member' : 'admin', existing);
   }
 
-  /** A removed person who's invited again gets a fresh account (their old data stays with the old one). */
+  // A new invitation must not restore a removed account's data.
   private createUser(id: GoogleIdentity, role: Role, previous: UserRow | undefined): UserRow {
     if (previous) this.store.run('UPDATE users SET google_sub = NULL WHERE id = ?', previous.id);
     const now = this.clock();
@@ -249,7 +235,7 @@ export class Accounts {
     return token;
   }
 
-  /** The signed-in user for a session token; `renewed` when the cookie should be sent again with a new expiry. */
+  /** A renewed session needs a fresh cookie expiry. */
   session(token: string | undefined): { user: UserRow; renewed: boolean } | null {
     if (!token || token.length > 100) return null;
     const now = this.clock();
@@ -270,7 +256,6 @@ export class Accounts {
     if (token) this.store.run('DELETE FROM sessions WHERE token_hash = ?', sha256(token));
   }
 
-  /** Removes someone: signed out everywhere, no more alerts. Their saved data stays (soft delete). */
   removeUser(id: number): boolean {
     return this.store.transaction(() => {
       const { changes } = this.store.run("UPDATE users SET removed_at = ? WHERE id = ? AND removed_at IS NULL AND role <> 'admin'", this.clock(), id);

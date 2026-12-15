@@ -1,6 +1,5 @@
 import { BlockList, isIP, isIPv6 } from 'node:net';
 
-/** Where a reverse proxy may run: loopback and private networks (Docker, LAN). IPv4-mapped IPv6 addresses match too. */
 const PROXY_NETS = new BlockList();
 for (const [net, prefix] of [
   ['127.0.0.0', 8],
@@ -18,10 +17,7 @@ export function isPrivateAddress(ip: string): boolean {
   return family !== 0 && PROXY_NETS.check(ip, family === 4 ? 'ipv4' : 'ipv6');
 }
 
-/**
- * The client's IP. Behind a trusted proxy that is the rightmost X-Forwarded-For entry: the one the proxy
- * appended itself, so clients can't fake it. Requests from public addresses are never treated as proxied.
- */
+// Only the rightmost address was appended by the trusted proxy.
 export function clientAddress(remote: string | undefined, forwardedFor: string | undefined, trustProxy: boolean): string {
   const peer = remote ?? 'local';
   if (trustProxy && isPrivateAddress(peer)) {
@@ -34,7 +30,6 @@ export function clientAddress(remote: string | undefined, forwardedFor: string |
   return peer;
 }
 
-/** The eight hextets of an IPv6 address (zone id dropped, an embedded IPv4 tail converted). */
 function hextets(ip: string): string[] {
   const clean = ip.split('%')[0]!.toLowerCase();
   const hex = clean.replace(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/, (_, a, b, c, d) =>
@@ -47,10 +42,7 @@ function hextets(ip: string): string[] {
   return parts.map((p) => (Number.parseInt(p, 16) || 0).toString(16));
 }
 
-/**
- * Who a request counts as for rate limits and stream caps: an IPv4 address as is, an IPv6 address by its /64
- * network (one home or phone connection gets a whole /64, so single addresses are free to rotate).
- */
+// IPv6 addresses can rotate within a single connection's /64.
 export function addressGroup(ip: string): string {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)?.[1];
   if (mapped) return mapped;
