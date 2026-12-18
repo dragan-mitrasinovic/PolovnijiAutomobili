@@ -21,6 +21,7 @@ import {
 import { CITY_NAMES } from '../shared/geo';
 import { cleanBlock, cleanLine } from '../shared/text';
 import { DAY } from '../shared/time';
+import { COLLECTOR_RATE } from '../shared/types';
 import type {
   CollectorStatusDTO,
   DropDTO,
@@ -136,7 +137,11 @@ const searchPatch = z.object({
 });
 const shareBody = z.object({ to: z.number().int().positive(), note: z.string().max(400).transform(cleanLine).pipe(z.string().max(200)).optional() });
 const inviteBody = z.object({ email: z.string().trim().toLowerCase().pipe(z.email().max(200)) });
-const collectorBody = z.object({ paused: z.boolean().optional(), run: z.enum(JOB_NAMES).optional() });
+const collectorBody = z.object({
+  paused: z.boolean().optional(),
+  run: z.enum(JOB_NAMES).optional(),
+  requestsPerSecond: z.number().min(COLLECTOR_RATE.min).max(COLLECTOR_RATE.max).multipleOf(COLLECTOR_RATE.step).optional(),
+});
 const toggleBody = z.object({ on: z.boolean() });
 
 interface SavedSearchRow {
@@ -827,6 +832,7 @@ export function createApp(deps: AppDeps) {
     return c.json({
       enabled: col !== null,
       paused: col ? col.paused : true,
+      requestsPerSecond: col?.requestsPerSecond ?? null,
       health: { state: h?.state ?? 'ok', since: h?.since ?? null, lastError: h?.lastError ?? null, nextTryAt: h?.nextTryAt ?? null },
       counts,
       baselineDone: store.kvGet<number>('collector.baselineAt') !== null,
@@ -852,6 +858,7 @@ export function createApp(deps: AppDeps) {
     if (!body.ok) return body.res;
     const col = deps.collector;
     if (!col) return fail(c, 409, 'collector_off', 'Kolektor je isključen na ovom serveru.');
+    if (body.data.requestsPerSecond !== undefined) col.setRequestsPerSecond(body.data.requestsPerSecond);
     if (body.data.paused !== undefined && body.data.paused !== col.paused) {
       col.setPaused(body.data.paused);
       hub.broadcast({ type: 'collector', paused: body.data.paused });

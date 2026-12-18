@@ -16,16 +16,25 @@ export class ClosedError extends Error {
 
 export class Throttle {
   private waiters: Waiter[] = [];
-  private nextAt = 0;
+  private lastAt: number | null = null;
   private pausedUntil = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private seq = 0;
   private closed = false;
 
   constructor(
-    public intervalMs: number,
+    private interval: number,
     private readonly clock: () => number = Date.now,
   ) {}
+
+  get intervalMs(): number {
+    return this.interval;
+  }
+
+  set intervalMs(ms: number) {
+    this.interval = ms;
+    this.reschedule();
+  }
 
   get queued(): number {
     return this.waiters.length;
@@ -69,10 +78,11 @@ export class Throttle {
 
   private schedule(): void {
     if (this.timer || this.waiters.length === 0 || this.closed) return;
-    const wait = Math.max(0, Math.max(this.nextAt, this.pausedUntil) - this.clock());
+    const nextAt = Math.max(this.lastAt === null ? 0 : this.lastAt + this.intervalMs, this.pausedUntil);
+    const wait = Math.max(0, nextAt - this.clock());
     this.timer = setTimeout(() => {
       this.timer = null;
-      if (Math.max(this.nextAt, this.pausedUntil) > this.clock()) return this.schedule();
+      if (nextAt > this.clock()) return this.schedule();
       let best = 0;
       for (let i = 1; i < this.waiters.length; i++) {
         const w = this.waiters[i]!;
@@ -80,7 +90,7 @@ export class Throttle {
         if (w.prio < b.prio || (w.prio === b.prio && w.seq < b.seq)) best = i;
       }
       const [w] = this.waiters.splice(best, 1);
-      this.nextAt = this.clock() + this.intervalMs;
+      this.lastAt = this.clock();
       w!.resolve();
       this.schedule();
     }, wait);

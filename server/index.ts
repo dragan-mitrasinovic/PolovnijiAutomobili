@@ -80,7 +80,7 @@ function blockedReport(lastError: string): string {
     `Poslednja greška: ${lastError}`,
     `Od ${hhmm(start)}: ${t.requests} zahteva, ${t.refused} odbijenih (403/429), ${t.serverErrors} grešaka servera (5xx), ${t.networkErrors} bez odgovora (timeout/mreža), prosečan odgovor ${t.avgMs ?? '–'} ms.`,
     refusal ? `Poslednje odbijanje (${hhmm(refusal.at)}): ${refusal.detail}` : 'Odbijanja nije bilo (samo greške servera ili mreže).',
-    `Razmak između zahteva: ${config.paIntervalMs} ms. Zahteva danas (UTC): ${pa.requestsToday} od najviše ${config.paDailyLimit || '∞'}.`,
+    `Razmak između zahteva: ${throttle.intervalMs} ms. Zahteva danas (UTC): ${pa.requestsToday} od najviše ${config.paDailyLimit || '∞'}.`,
     '',
     'Istorija po satima i svi događaji su na admin strani.',
   ].join('\n');
@@ -133,7 +133,7 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
   if (config.adminSetupToken && !accounts.hasAdmin()) log(`admin setup link: ${config.publicUrl}/?setup=<ADMIN_SETUP_TOKEN>`);
   telemetry.event(
     'start',
-    `v${VERSION}${commit}, razmak između zahteva ${config.paIntervalMs} ms, najviše ${config.paDailyLimit || '∞'} dnevno, kolektor ${collector ? (collector.paused ? 'pauziran' : 'uključen') : 'isključen'}`,
+    `v${VERSION}${commit}, razmak između zahteva ${throttle.intervalMs} ms, najviše ${config.paDailyLimit || '∞'} dnevno, kolektor ${collector ? (collector.paused ? 'pauziran' : 'uključen') : 'isključen'}`,
   );
 });
 

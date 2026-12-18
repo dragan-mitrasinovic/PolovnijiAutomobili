@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DAY, HOUR } from '../../shared/time';
 import { Store } from '../db';
 import { T0, rawDetail, rawSummary } from '../testkit';
@@ -49,18 +49,18 @@ class FakePa implements Pa {
   }
 }
 
-function setup(watched: WatchedListing[] = []) {
-  const store = new Store(':memory:');
+function setup(watched: WatchedListing[] = [], store = new Store(':memory:')) {
   const now = { t: T0 };
   const pa = new FakePa();
   const ingest = new Ingest(store, () => now.t, { fresh: () => {}, priceChanged: () => {}, removed: () => {} });
   const alarms: string[] = [];
   const events: string[] = [];
+  const throttle = new Throttle(4000, () => Date.now());
   const collector = new Collector({
     store,
     ingest,
     pa,
-    throttle: { pause: () => {}, close: () => {} },
+    throttle,
     clock: () => now.t,
     log: () => {},
     watched: () => watched,
@@ -68,8 +68,37 @@ function setup(watched: WatchedListing[] = []) {
     onAlarm: (k) => alarms.push(k),
     event: (k) => events.push(k),
   });
-  return { store, now, pa, ingest, collector, alarms, events };
+  return { store, now, pa, ingest, collector, alarms, events, throttle };
 }
+
+describe('collector speed', () => {
+  it('reschedules queued requests from the last grant without bypassing backoff', async () => {
+    vi.useFakeTimers();
+    try {
+      const { collector, throttle, store } = setup();
+      expect(collector.requestsPerSecond).toBe(0.25);
+      void throttle.acquire(0);
+      void throttle.acquire(0);
+      void throttle.acquire(0);
+      await vi.advanceTimersByTimeAsync(100);
+      collector.setRequestsPerSecond(5);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(throttle.queued).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(throttle.queued).toBe(1);
+      throttle.pause(Date.now() + 1000);
+      collector.setRequestsPerSecond(2);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(throttle.queued).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(throttle.queued).toBe(0);
+      collector.setRequestsPerSecond(0.05);
+      expect(setup([], store).throttle.intervalMs).toBe(20_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('probe', () => {
   it('walks the id counter: cars in, drafts parked, parts skipped, and stops at the frontier', async () => {

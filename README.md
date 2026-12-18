@@ -55,7 +55,7 @@ of it. It's a private, invite-only app I built for myself and a few friends; thi
 
 ## Engineering highlights
 
-- **A light, polite collector.** A single priority-queued throttle sends one request at a time, 4 s apart, with a
+- **A light, polite collector.** A single priority-queued throttle spaces requests 4 s apart by default, with a
   daily cap. It backs off exponentially on any refusal, emails the admins if trouble lasts, and records per-hour
   telemetry that's charted on the admin page.
 - **New cars in minutes, not hours.** The collector follows the site-wide listing ID counter. It probes new IDs and
@@ -86,7 +86,7 @@ of it. It's a private, invite-only app I built for myself and a few friends; thi
 
 ```mermaid
 flowchart TB
-  PA[(polovniautomobili.com)] -->|"throttled HTTPS · 1 request / 4 s · daily cap"| C[Collector<br>probe · sitemap · watched · sweep · details]
+  PA[(polovniautomobili.com)] -->|"throttled HTTPS · adjustable rate · daily cap"| C[Collector<br>probe · sitemap · watched · sweep · details]
   C --> I[Ingest<br>normalize · detect reposts · record events]
   I --> DB[(SQLite + FTS5)]
   I --> AL[Alerts<br>exactly once]

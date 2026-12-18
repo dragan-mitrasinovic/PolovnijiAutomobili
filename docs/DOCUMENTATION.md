@@ -43,8 +43,10 @@ from PA's home page when the old one stops working.
 
 ### The collector (`server/collector/`)
 
-One throttle lets a single request through at a time (`PA_INTERVAL_MS`, default 4 s, so at most 900 an hour), most
-urgent first. The collector is deliberately light: about 15k requests a day once the initial fill is done, with a hard
+One throttle lets a single request through at a time, most urgent first. `PA_INTERVAL_MS` defaults to 4 s
+(0.25 requests/s). In the admin panel, set **Brzina slanja zahteva** to 0.05–5 requests/s in steps of 0.05
+and select **Sačuvaj**. The saved rate applies to queued requests and overrides `PA_INTERVAL_MS` across restarts.
+Backoff still applies. The collector normally makes about 15k requests a day after the initial fill, with a hard
 limit of `PA_DAILY_LIMIT` (default 20,000) per UTC day, after which everything waits for midnight. Work is spread
 over short runs so the load on PA stays low and even.
 
@@ -151,7 +153,7 @@ set to the sender, so replying goes straight to them. At most 5 messages per per
   connected to polovniautomobili.com. Listing data, photos and trademarks belong to PA and its sellers.
 - The deployed instance is private (Google sign-in, invites only, `noindex`), republishes nothing, keeps nothing about
   sellers and links every car back to PA.
-- The collector is built to be light: one request at a time, 4 s apart, a daily cap, and it backs off whenever PA
+- The collector is built to be light: one request at a time, 4 s apart by default, a daily cap, and it backs off whenever PA
   refuses a request. Changes should keep or lower that load.
 - If you run this code, you are responsible for complying with polovniautomobili.com's terms of use. Don't run the
   collector against the site without their permission.
