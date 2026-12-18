@@ -1,5 +1,5 @@
 import { DAY, HOUR, MINUTE, localParts, nextLocalTime } from '../../shared/time';
-import type { CollectorEventKind, JobRunDTO } from '../../shared/types';
+import type { CollectorEventKind, JobProgressDTO, JobRunDTO } from '../../shared/types';
 import type { Store } from '../db';
 import type { Ingest } from './ingest';
 import { fromDetail, fromSummary } from './normalize';
@@ -69,7 +69,7 @@ export function splitYears(from: number, to: number): [[number, number], [number
 
 export class Collector {
   private stopped = false;
-  private readonly running = new Set<JobName>();
+  private readonly running = new Map<JobName, JobProgressDTO>();
   private readonly timers: ReturnType<typeof setTimeout>[] = [];
   private readonly failures = new Map<number, number>();
   private health: Health;
@@ -102,6 +102,15 @@ export class Collector {
 
   isRunning(job: JobName): boolean {
     return this.running.has(job);
+  }
+
+  get runningJobs() {
+    return Object.fromEntries(this.running);
+  }
+
+  private report(job: JobName, detail: string, progress?: JobProgressDTO['progress']): void {
+    const active = this.running.get(job);
+    if (active) this.running.set(job, { startedAt: active.startedAt, detail, progress });
   }
 
   lastRun(job: JobName): JobRunDTO | null {
@@ -156,8 +165,8 @@ export class Collector {
 
   async run(job: JobName): Promise<void> {
     if (this.stopped || this.paused || this.isRunning(job)) return;
-    this.running.add(job);
     const started = this.deps.clock();
+    this.running.set(job, { startedAt: started, detail: 'Pokretanje…' });
     try {
       const info = await this[job]();
       this.deps.store.kvSet(`job.${job}`, { at: started, ok: true, info } satisfies JobRunDTO);
@@ -244,6 +253,7 @@ export class Collector {
         continue;
       }
       // Most IDs on PA's shared counter belong to parts, not cars.
+      this.report('probe', `ID ${id} · ${probes} provera · ${cars} novih automobila`);
       const part = await this.pa.detail(id, PRIO.probe, 'auto-part');
       probes++;
       let hit = part.kind !== 'gone';
@@ -280,8 +290,9 @@ export class Collector {
     store.run('DELETE FROM drafts WHERE first_at < ?', now - DRAFT_TTL);
     const due = store.all<{ id: number; attempts: number }>('SELECT id, attempts FROM drafts WHERE next_at <= ? ORDER BY next_at LIMIT 30', now);
     let published = 0;
-    for (const draft of due) {
+    for (const [done, draft] of due.entries()) {
       if (this.stopped) break;
+      this.report('probe', 'Provera oglasa u pripremi', { done, total: due.length, unit: 'oglasa' });
       const result = await this.pa.detail(draft.id, PRIO.probe);
       if (result.kind === 'draft') {
         const wait = Math.min(4 * HOUR, 10 * MINUTE * 2 ** (draft.attempts + 1));
@@ -300,6 +311,7 @@ export class Collector {
 
   async sitemap(): Promise<string> {
     const { store, ingest } = this.deps;
+    this.report('sitemap', 'Učitavanje sitemapa…');
     const ids = await this.pa.latestCarSitemapIds(PRIO.sweep);
     if (!ids.length) return 'prazan sitemap';
     const max = Math.max(...ids);
@@ -310,8 +322,10 @@ export class Collector {
     const recent = (store.kvGet<number>('probe.cursor') ?? max) - SITEMAP_WINDOW;
     const missing = ids.filter((id) => id >= recent && !store.get('SELECT 1 FROM listings WHERE id = ? UNION ALL SELECT 1 FROM drafts WHERE id = ?', id, id));
     let added = 0;
-    for (const id of missing.slice(-150)) {
+    const batch = missing.slice(-150);
+    for (const [done, id] of batch.entries()) {
       if (this.stopped) break;
+      this.report('sitemap', `ID ${id} · ${added} dodato`, { done, total: batch.length, unit: 'oglasa' });
       const result = await this.pa.detail(id, PRIO.urgent);
       if (result.kind !== 'listing') continue;
       const detail = fromDetail(result.raw);
@@ -325,6 +339,7 @@ export class Collector {
   async sweep(): Promise<string> {
     const { store, ingest } = this.deps;
     const started = this.deps.clock();
+    this.report('sweep', 'Učitavanje marki…');
     const first = await this.pa.search({}, 1, PRIO.sweep);
     if (!first.brands.length) throw new PaError('no brand list in search results', 200, false);
     const part = ingest.baselineDone ? (store.kvGet<number>('sweep.part') ?? 0) % SWEEP_PARTS : null;
@@ -332,9 +347,17 @@ export class Collector {
     const brands = part === null ? first.brands : first.brands.filter((b) => parts[b] === part);
     let seen = 0;
     let removed = 0;
-    for (const brand of brands) {
+    const which = part === null ? 'sve marke' : `deo ${part + 1}/${SWEEP_PARTS}`;
+    for (const [done, brand] of brands.entries()) {
       if (this.stopped) throw new ClosedError();
-      seen += await this.sweepRange(brand, null, PRIO.sweep, started, false);
+      let brandSeen = 0;
+      const update = (page: string) =>
+        this.report('sweep', `${which} · ${brand}${page} · ${seen + brandSeen} oglasa`, { done, total: brands.length, unit: 'marki' });
+      update('');
+      seen += await this.sweepRange(brand, null, PRIO.sweep, started, false, (count, page, pages, years) => {
+        brandSeen += count;
+        update(`${years ? ` (${years.join('–')})` : ''} · strana ${page}/${Math.max(page, pages)}`);
+      });
       removed += this.recordMisses('brand = ?', [brand], started);
     }
     // Renamed or delisted brands never appear in the rotation.
@@ -345,7 +368,6 @@ export class Collector {
     }
     if (part !== null) store.kvSet('sweep.part', (part + 1) % SWEEP_PARTS);
     store.kvSet('collector.lastSweepTotal', first.total);
-    const which = part === null ? 'sve marke' : `deo ${part + 1}/${SWEEP_PARTS}`;
     return `${which}: ${seen} oglasa u ${brands.length} marki (PA kaže ${first.total} ukupno), ${removed} uklonjeno`;
   }
 
@@ -391,7 +413,14 @@ export class Collector {
     return twice.length;
   }
 
-  async sweepRange(brand: string, years: [number, number] | null, prio: number, started: number, checkRemovals: boolean): Promise<number> {
+  async sweepRange(
+    brand: string,
+    years: [number, number] | null,
+    prio: number,
+    started: number,
+    checkRemovals: boolean,
+    onPage?: (count: number, page: number, pages: number, years: [number, number] | null) => void,
+  ): Promise<number> {
     const params: Record<string, string | number> = { brand };
     if (years) Object.assign(params, { yearFrom: years[0], yearTo: years[1] });
     const first = await this.pa.search(params, 1, prio);
@@ -399,16 +428,19 @@ export class Collector {
       const [from, to] = years ?? [1900, localParts(this.deps.clock()).y + 1];
       if (from < to) {
         let seen = 0;
-        for (const half of splitYears(from, to)) seen += await this.sweepRange(brand, half, prio, started, checkRemovals);
+        for (const half of splitYears(from, to)) seen += await this.sweepRange(brand, half, prio, started, checkRemovals, onPage);
         return seen;
       }
     }
     let seen = this.ingestSummaries(first.items);
+    onPage?.(seen, 1, first.pageCount, years);
     for (let page = 2; page <= first.pageCount; page++) {
       if (this.stopped) throw new ClosedError();
       const next = await this.pa.search(params, page, prio);
       if (!next.items.length) break;
-      seen += this.ingestSummaries(next.items);
+      const count = this.ingestSummaries(next.items);
+      seen += count;
+      onPage?.(count, page, first.pageCount, years);
     }
     if (!checkRemovals) return seen;
     const yearCond = years ? 'AND year BETWEEN ? AND ?' : '';
@@ -446,8 +478,9 @@ export class Collector {
     let budget = WATCHED_BUDGET;
     let checked = 0;
     const smallestFirst = [...groups.values()].sort((a, b) => a.ids.length - b.ids.length);
-    for (const { brand, year, ids } of smallestFirst) {
+    for (const [done, { brand, year, ids }] of smallestFirst.entries()) {
       if (this.stopped || budget <= 0) break;
+      this.report('watched', `${brand} ${year ?? ''} · ${checked} provereno`, { done, total: groups.size, unit: 'grupa' });
       const total = store.get<{ n: number }>(
         "SELECT COUNT(*) AS n FROM listings WHERE brand = ? AND year IS ? AND status = 'active'",
         brand,

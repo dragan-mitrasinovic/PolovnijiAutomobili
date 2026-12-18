@@ -197,6 +197,12 @@ export interface JobRunDTO {
   info: string;
 }
 
+export interface JobProgressDTO {
+  startedAt: number;
+  detail: string;
+  progress?: { done: number; total: number; unit: string };
+}
+
 export interface CollectorStatusDTO {
   enabled: boolean;
   paused: boolean;
@@ -207,6 +213,8 @@ export interface CollectorStatusDTO {
   maxId: number;
   requestsToday: number;
   jobs: Record<string, JobRunDTO | null>;
+  running: Partial<Record<string, JobProgressDTO>>;
+  dailyLimit: number;
   nextSweepAt: number | null;
   mail: { configured: boolean; pausedUntil: number | null; sentToday: number; lastError: string | null };
 }

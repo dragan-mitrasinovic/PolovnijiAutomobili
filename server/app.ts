@@ -68,7 +68,7 @@ export interface AppDeps {
   telemetry?: Telemetry;
   requestsToday?: () => number;
   secret: string;
-  config: Pick<Config, 'staticDir' | 'trustProxy' | 'maxStreams' | 'maxStreamsPerIp' | 'publicUrl' | 'googleClientId' | 'devLogin'>;
+  config: Pick<Config, 'staticDir' | 'trustProxy' | 'maxStreams' | 'maxStreamsPerIp' | 'publicUrl' | 'googleClientId' | 'devLogin' | 'paDailyLimit'>;
   logError?: (err: unknown) => void;
 }
 
@@ -833,6 +833,8 @@ export function createApp(deps: AppDeps) {
       startedAt: store.kvGet<number>('collector.startedAt'),
       maxId: store.get<{ m: number | null }>('SELECT MAX(id) AS m FROM listings')!.m ?? 0,
       requestsToday: deps.requestsToday?.() ?? 0,
+      dailyLimit: config.paDailyLimit,
+      running: col?.runningJobs ?? {},
       jobs,
       nextSweepAt: col ? col.nextSweepAt() : null,
       mail: mailer.status(),
@@ -854,7 +856,11 @@ export function createApp(deps: AppDeps) {
       col.setPaused(body.data.paused);
       hub.broadcast({ type: 'collector', paused: body.data.paused });
     }
-    if (body.data.run) void col.run(body.data.run);
+    if (body.data.run) {
+      if (col.paused) return fail(c, 409, 'collector_paused', 'Kolektor je pauziran.');
+      if (col.isRunning(body.data.run)) return fail(c, 409, 'job_running', 'Provera je već u toku.');
+      void col.run(body.data.run);
+    }
     return c.json({ ok: true, paused: col.paused });
   });
 

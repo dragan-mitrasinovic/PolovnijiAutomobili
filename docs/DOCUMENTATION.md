@@ -219,8 +219,12 @@ Writes: POST must be `application/json`, a foreign `Origin` is refused, 120 writ
 | `POST /api/feedback` `{ text }` | email a comment or idea to the admins (reply goes to the sender) |
 | `GET /api/admin/users`, `DELETE /api/admin/users/:id` | admin |
 | `GET/POST /api/admin/invites`, `DELETE /api/admin/invites/:id` | admin |
-| `GET/POST /api/admin/collector` `{ paused?, run? }` | admin: status, pause, run a job now |
+| `GET/POST /api/admin/collector` `{ paused?, run? }` | admin: status (`running` for live jobs, `jobs` for last results), pause, run a job now (409 if disabled, paused or already running) |
 | `GET /api/admin/telemetry?days=2\|7\|30` | admin: requests to PA per hour (6 hours for 30 days) by outcome, totals, events |
+
+In **Admin → Kolektor**, active scans refresh every five seconds. Sweep progress counts completed brands
+within the current part, not elapsed time: large brands can take longer. The page count is for the current
+brand or year range. The probe has no fixed total, so it shows checks instead of a percentage.
 
 ## Development
 

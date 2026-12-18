@@ -33,32 +33,43 @@ function copy(text: string) {
 }
 
 function Collector() {
-  const { data: s, error, reload } = useGet<CollectorStatusDTO>('/api/admin/collector');
+  const { data: s, error, reload, loading } = useGet<CollectorStatusDTO>('/api/admin/collector');
+  const [starting, setStarting] = useState<string | null>(null);
+  const active = s && Object.keys(s.running).length > 0;
   useEffect(() => {
-    const t = setInterval(reload, 15_000);
-    return () => clearInterval(t);
-  }, [reload]);
+    if (loading) return;
+    const t = setTimeout(reload, active ? 5000 : 15_000);
+    return () => clearTimeout(t);
+  }, [reload, loading, active]);
   if (error && !s) return <ErrorBox message={error} onRetry={reload} />;
   if (!s) return <Spinner />;
-  const post = async (body: object) => {
+  const post = async (body: { run?: string; paused?: boolean }) => {
+    if (body.run) setStarting(body.run);
     try {
       await api('POST', '/api/admin/collector', body);
-      reload();
+      if (body.run) toast('Provera je pokrenuta.');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Nije uspelo.', 'bad');
+    } finally {
+      if (body.run) setStarting(null);
+      reload();
     }
   };
   const ok = s.health.state === 'ok';
+  const limited = s.dailyLimit > 0 && s.requestsToday >= s.dailyLimit;
+  const waiting = limited || (!ok && (s.health.nextTryAt ?? 0) > Date.now());
   return (
     <div className="card p-4">
       <div className="flex items-center justify-between gap-3">
         <p className={`text-sm font-bold ${s.paused ? 'text-warn-text' : ok ? 'text-good-text' : 'text-bad-text'}`}>
-          {!s.enabled ? '⚪ Isključen na ovom serveru' : s.paused ? '⏸️ Pauziran' : ok ? '🟢 Radi' : `🔴 Pauza zbog greške od ${s.health.since ? ago(s.health.since) : '?'}`}
+          {!s.enabled ? '⚪ Isključen na ovom serveru' : s.paused ? '⏸️ Pauziran' : limited ? 'Dnevni limit dostignut' : ok ? '🟢 Radi' : `🔴 Pauza zbog greške od ${s.health.since ? ago(s.health.since) : '?'}`}
         </p>
         <button type="button" className="chip" disabled={!s.enabled} onClick={() => post({ paused: !s.paused })}>
           {s.paused ? <Play size={15} /> : <Pause size={15} />} {s.paused ? 'Nastavi' : 'Pauziraj'}
         </button>
       </div>
+      {error && <p role="alert" className="mt-2 text-xs text-bad-text">Status nije osvežen: {error}</p>}
+      {limited && <p className="mt-2 text-xs text-warn-text">Novi zahtevi čekaju ponoć (UTC).</p>}
       {!ok && s.health.lastError && (
         <p className="mt-2 rounded-lg bg-bad-tint p-2 text-xs text-bad-text">
           {s.health.lastError}
@@ -80,18 +91,37 @@ function Collector() {
           </div>
         ))}
       </dl>
-      {!s.baselineDone && <p className="mt-3 rounded-lg bg-warn-tint p-2 text-xs text-warn-text">⏳ Prvo punjenje baze je u toku (dva-tri sata za sve oglase, pa detalji tokom narednih dana).</p>}
+      {!s.baselineDone && s.running.sweep && <p className="mt-3 rounded-lg bg-warn-tint p-2 text-xs text-warn-text">⏳ Prvo punjenje baze je u toku (dva-tri sata za sve oglase, pa detalji tokom narednih dana).</p>}
       <ul className="mt-3 divide-y divide-border text-sm">
         {Object.entries(JOB_LABELS).map(([job, label]) => {
           const run = s.jobs[job];
+          const live = s.running[job];
+          const progress = live?.progress;
+          const pending = starting === job;
           return (
             <li key={job} className="flex items-start gap-2 py-2">
               <div className="min-w-0 flex-1">
                 <p className="font-semibold text-text">{label}</p>
-                <p className={`text-xs ${run && !run.ok ? 'text-bad-text' : 'text-text-muted'}`}>{run ? `${ago(run.at)} · ${run.info}` : 'još nije radio'}</p>
+                {pending && <p role="status" className="text-xs text-accent-text">Pokretanje…</p>}
+                {live && (
+                  <div role="status" className="my-2 rounded-lg bg-accent-tint p-2 text-xs text-accent-text tabular-nums">
+                    <p className="font-bold">{waiting ? 'Čeka nastavak' : 'U toku'} · početak: {dateTime(live.startedAt)}</p>
+                    <p className="mt-1">{live.detail}</p>
+                    {progress && (
+                      <>
+                        <progress className="mt-2 block h-2 w-full accent-accent" aria-label={label} max={progress.total} value={progress.done} />
+                        <p className="mt-1">{progress.done}/{progress.total} {progress.unit} · {Math.floor(100 * progress.done / progress.total)}%</p>
+                      </>
+                    )}
+                  </div>
+                )}
+                <p className={`text-xs ${run && !run.ok ? 'text-bad-text' : 'text-text-muted'}`}>
+                  {run ? `Poslednji rezultat · ${run.ok ? 'uspešno' : 'greška'} · ${ago(run.at)} · ${run.info}` : 'Još nema rezultata'}
+                </p>
               </div>
-              <button type="button" className="rounded-full p-2 text-text-muted ring-1 ring-border" aria-label={`Pokreni: ${label}`} onClick={() => post({ run: job })}>
-                <RefreshCw size={15} />
+              <button type="button" className="rounded-full p-2 text-text-muted ring-1 ring-border disabled:opacity-50"
+                disabled={!s.enabled || s.paused || !!live || !!starting} aria-label={`Pokreni: ${label}`} onClick={() => post({ run: job })}>
+                <RefreshCw size={15} className={pending || (live && !waiting) ? 'animate-spin' : ''} />
               </button>
             </li>
           );
