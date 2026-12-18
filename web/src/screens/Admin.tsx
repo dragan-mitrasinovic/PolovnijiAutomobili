@@ -1,6 +1,7 @@
 import { Copy, Pause, Play, RefreshCw, Trash2, UserPlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatInt } from '../../../shared/format';
+import { COLLECTOR_RATE } from '../../../shared/types';
 import type { CollectorEventKind, CollectorStatusDTO, InviteDTO, TelemetryBucketDTO, TelemetryDTO, UserAdminDTO } from '../../../shared/types';
 import { ACTIVITY_PARTS, ActivityChart } from '../components/Charts';
 import { Empty, ErrorBox, PageHeader, Section, Spinner } from '../components/ui';
@@ -33,7 +34,9 @@ function copy(text: string) {
 }
 
 function Collector() {
-  const { data: s, error, reload, loading } = useGet<CollectorStatusDTO>('/api/admin/collector');
+  const { data: s, error, reload, loading, setData } = useGet<CollectorStatusDTO>('/api/admin/collector');
+  const [draftRate, setDraftRate] = useState<number | null>(null);
+  const [savingRate, setSavingRate] = useState(false);
   const [starting, setStarting] = useState<string | null>(null);
   const active = s && Object.keys(s.running).length > 0;
   useEffect(() => {
@@ -43,14 +46,24 @@ function Collector() {
   }, [reload, loading, active]);
   if (error && !s) return <ErrorBox message={error} onRetry={reload} />;
   if (!s) return <Spinner />;
-  const post = async (body: { run?: string; paused?: boolean }) => {
+  const rate = draftRate ?? s.requestsPerSecond;
+  const rateLabel = rate === null ? 'Bez ograničenja' : `${rate.toLocaleString('sr-Latn', { minimumFractionDigits: 2 })} zahteva/s`;
+  const post = async (body: { run?: string; paused?: boolean; requestsPerSecond?: number }) => {
+    const { requestsPerSecond } = body;
+    if (requestsPerSecond !== undefined) setSavingRate(true);
     if (body.run) setStarting(body.run);
     try {
       await api('POST', '/api/admin/collector', body);
+      if (requestsPerSecond !== undefined) {
+        setData((prev) => prev && { ...prev, requestsPerSecond });
+        setDraftRate(null);
+        toast('Brzina slanja zahteva je sačuvana.');
+      }
       if (body.run) toast('Provera je pokrenuta.');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Nije uspelo.', 'bad');
     } finally {
+      if (requestsPerSecond !== undefined) setSavingRate(false);
       if (body.run) setStarting(null);
       reload();
     }
@@ -75,6 +88,23 @@ function Collector() {
           {s.health.lastError}
           {s.health.nextTryAt ? ` · sledeći pokušaj ${dateTime(s.health.nextTryAt)}` : ''}
         </p>
+      )}
+      {s.enabled && (
+        <div className="mt-3 rounded-xl bg-surface-2 p-3 text-sm">
+          <div className="flex flex-wrap justify-between gap-1">
+            <label htmlFor="collector-rate" className="font-semibold">Brzina slanja zahteva</label>
+            <output htmlFor="collector-rate" className="tabular-nums">{rateLabel}</output>
+          </div>
+          <div className="mt-2 flex items-center gap-3">
+            <input id="collector-rate" type="range" {...COLLECTOR_RATE} className="min-w-0 flex-1 accent-accent"
+              value={rate ?? COLLECTOR_RATE.max} aria-valuetext={rateLabel} disabled={savingRate}
+              onChange={(e) => setDraftRate(e.currentTarget.valueAsNumber)} />
+            <button type="button" className="chip" disabled={savingRate || draftRate === null || draftRate === s.requestsPerSecond}
+              onClick={() => draftRate !== null && post({ requestsPerSecond: draftRate })}>
+              {savingRate ? 'Čuvanje…' : 'Sačuvaj'}
+            </button>
+          </div>
+        </div>
       )}
       <dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
         {[

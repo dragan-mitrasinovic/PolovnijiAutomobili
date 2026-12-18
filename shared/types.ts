@@ -203,9 +203,12 @@ export interface JobProgressDTO {
   progress?: { done: number; total: number; unit: string };
 }
 
+export const COLLECTOR_RATE = { min: 0.05, max: 5, step: 0.05 } as const;
+
 export interface CollectorStatusDTO {
   enabled: boolean;
   paused: boolean;
+  requestsPerSecond: number | null;
   health: { state: 'ok' | 'backoff'; since: number | null; lastError: string | null; nextTryAt: number | null };
   counts: { active: number; removed: number; withDetails: number; drafts: number; pendingDetails: number };
   baselineDone: boolean;

@@ -18,7 +18,7 @@ export interface CollectorDeps {
   store: Store;
   ingest: Ingest;
   pa: Pa;
-  throttle: Pick<Throttle, 'pause' | 'close'>;
+  throttle: Pick<Throttle, 'pause' | 'close' | 'intervalMs'>;
   clock: () => number;
   log: (...args: unknown[]) => void;
   watched: () => WatchedListing[];
@@ -75,8 +75,11 @@ export class Collector {
   private health: Health;
   private wake: (() => void) | null = null;
   private readonly pa: Pa;
+  private rate: number | null;
 
   constructor(private readonly deps: CollectorDeps) {
+    this.rate = deps.store.kvGet<number>('collector.requestsPerSecond');
+    if (this.rate !== null) deps.throttle.intervalMs = Math.ceil(1000 / this.rate);
     this.health = deps.store.kvGet<Health>('collector.health') ?? OK;
     const { pa } = deps;
     this.pa = {
@@ -84,6 +87,17 @@ export class Collector {
       search: (params, page, prio) => this.call(() => pa.search(params, page, prio)),
       latestCarSitemapIds: (prio) => this.call(() => pa.latestCarSitemapIds(prio)),
     };
+  }
+
+  get requestsPerSecond(): number | null {
+    const ms = this.deps.throttle.intervalMs;
+    return this.rate ?? (ms > 0 ? 1000 / ms : null);
+  }
+
+  setRequestsPerSecond(rate: number): void {
+    this.deps.store.kvSet('collector.requestsPerSecond', rate);
+    this.rate = rate;
+    this.deps.throttle.intervalMs = Math.ceil(1000 / rate);
   }
 
   get paused(): boolean {
