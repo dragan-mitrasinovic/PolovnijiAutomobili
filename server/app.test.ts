@@ -57,6 +57,7 @@ function setup(opts: { staticDir?: string | null; devLogin?: boolean; publicUrl?
       trustProxy: true,
       maxStreams: 10,
       maxStreamsPerIp: 5,
+      paDailyLimit: 20_000,
       publicUrl: opts.publicUrl ?? 'https://app.example',
       googleClientId: 'client-1',
       devLogin: opts.devLogin ?? false,

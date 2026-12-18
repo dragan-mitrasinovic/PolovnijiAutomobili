@@ -143,6 +143,41 @@ describe('probe', () => {
 });
 
 describe('sweeps', () => {
+  it('reports live pages separately from the previous result and clears progress on completion', async () => {
+    const t = setup();
+    t.store.kvSet('collector.baselineAt', T0);
+    t.store.kvSet('sweep.parts', { Audi: 0, BMW: 0, Fiat: 1 });
+    t.store.kvSet('job.sweep', { at: T0 - DAY, ok: true, info: 'previous' });
+    t.pa.listings = [rawSummary({ id: '1', brand: 'Audi' }), rawSummary({ id: '2', brand: 'Fiat' }),
+      ...Array.from({ length: 26 }, (_, i) => rawSummary({ id: String(100 + i), brand: 'BMW' }))];
+    const search = t.pa.search.bind(t.pa);
+    let snapshot;
+    t.pa.search = async (params, page) => {
+      if (page === 2) snapshot = t.collector.runningJobs.sweep;
+      return search(params, page);
+    };
+    const run = t.collector.run('sweep');
+    expect(t.collector.lastRun('sweep')?.info).toBe('previous');
+    await run;
+    expect(snapshot).toMatchObject({
+      startedAt: T0,
+      detail: expect.stringContaining('deo 1/3 · BMW · strana 1/2 · 26 oglasa'),
+      progress: { done: 1, total: 2 },
+    });
+    expect(t.collector.runningJobs).toEqual({});
+    expect(t.collector.lastRun('sweep')?.info).toContain('27 oglasa');
+  });
+
+  it('clears failed scans without advancing the rotation', async () => {
+    const t = setup();
+    t.store.kvSet('collector.baselineAt', T0);
+    t.store.kvSet('sweep.part', 2);
+    await t.collector.run('sweep');
+    expect(t.collector.runningJobs).toEqual({});
+    expect(t.collector.lastRun('sweep')?.ok).toBe(false);
+    expect(t.store.kvGet('sweep.part')).toBe(2);
+  });
+
   it('splits a brand by year when PA would cut it off, and notes cars it missed without asking PA about each', async () => {
     const t = setup();
     const golfs = Array.from({ length: MAX_PARTITION + 50 }, (_, i) => rawSummary({ id: String(1000 + i), year: 2000 + (i % 20) }));
