@@ -3,7 +3,7 @@
 
 # Full image, so native devDependencies install without extra packages. A failing check fails the deploy.
 # No install scripts, as in .npmrc (not copied: its release-age limit must not block urgent security updates).
-FROM node:26.14.0 AS build
+FROM node:26.15.0 AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
@@ -11,7 +11,7 @@ COPY . .
 RUN npm run typecheck && npm test && npm run build
 
 # The server bundle is dependency-free (SQLite is the built-in node:sqlite), so no node_modules here.
-FROM node:26.14.0-slim
+FROM node:26.15.0-slim
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 DB_PATH=/data/polovnijiautomobili.db BACKUP_DIR=/data/backups STATIC_DIR=/app/web
 WORKDIR /app
 RUN mkdir -p /data && chown node:node /data
